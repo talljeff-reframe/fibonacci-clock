@@ -6,7 +6,7 @@ Target: v1, macOS desktop application
 
 ## Abstract
 
-Fibonacci Clock displays local time through six coloured squares whose side lengths are 1, 1, 2, 3, 5, and 8 units. Colours encode hours and individual minutes. The application presents a borderless, resizable window with the arrangement of the reference physical clock. At each minute transition it selects a valid representation that changes the fewest tile colours.
+Fibonacci Clock displays local time through six coloured squares whose side lengths are 1, 1, 2, 3, 5, and 8 units. Colours encode hours and individual minutes. The application presents a borderless, resizable window with the arrangement of the reference physical clock. At each minute transition it selects a representation using the readability preferences in §3.3, then minimizes tile-colour changes among equally readable patterns.
 
 This document defines the application to be implemented, its module contracts, and its acceptance criteria. It is intended for implementers and reviewers. The repository currently contains no application implementation; commands and interfaces below describe the implementation deliverable.
 
@@ -55,14 +55,16 @@ A tile's value is its side length in layout units, not its area. A pattern assig
 
 The canonical tile order is `one_left`, `one_right`, `two`, `three`, `five`, `eight`, with values `(1, 1, 2, 3, 5, 8)`. All pattern tuples, comparison operations, and model tests use this order.
 
-| Colour | Rank | Hour contribution for value v | Minute contribution for value v |
+| Colour | Tie-break Order | Hour contribution for value v | Minute contribution for value v |
 | --- | ---: | ---: | ---: |
 | White | 0 | 0 | 0 |
 | Red | 1 | v | 0 |
-| Green | 2 | 0 | 5v |
-| Blue | 3 | v | 5v |
+| Blue | 2 | v | 5v |
+| Green | 3 | 0 | 5v |
 | Yellow | 4 | 0 | v |
 | Purple | 5 | 0 | −v |
+
+Tie-break order defines the final lexicographic comparison in §3.3. Patterns are compared in canonical tile order; at the first differing tile, the colour with the lower tie-break value comes first. This ordering resolves ties remaining after readability and tile-change preferences have been applied. It has no effect on time arithmetic, readability scores, or the cost of changing a tile.
 
 Let R, G, B, Y, and P be the sums of tile values assigned the corresponding colours. Decoding MUST use `hours = R + B` and `minutes = 5 × (G + B) + Y − P`. White is inactive.
 
@@ -70,7 +72,7 @@ An assignment is a valid clock pattern exactly when its decoded hour is an integ
 
 ### 3.2 Canonical Python module interface
 
-The following block defines the interface shape of `fibonacci_clock.encoding`. Bodies are supplied by the implementation. The enum values are also the comparison ranks.
+The following block defines the interface shape of `fibonacci_clock.encoding`. Bodies are supplied by the implementation. The enum values are also the tie-break values in §3.1.
 
 ```python
 from dataclasses import dataclass
@@ -81,8 +83,8 @@ from typing import TypeAlias
 class Colour(IntEnum):
     WHITE = 0
     RED = 1
-    GREEN = 2
-    BLUE = 3
+    BLUE = 2
+    GREEN = 3
     YELLOW = 4
     PURPLE = 5
 
@@ -112,19 +114,33 @@ Callers construct `ClockTime` and pass it to candidate generation or selection. 
 
 `decode` accepts a tuple of exactly six `Colour` members and returns raw arithmetic totals, including totals outside clock ranges. Pattern inputs to `decode` and `select_pattern` MUST reject a non-tuple or a non-`Colour` member with `TypeError`, and incorrect tuple length with `ValueError`. `previous=None` is accepted only by selection. A well-formed previous pattern need not decode to a valid time; its colours still define the comparison basis.
 
-`candidates` MUST return every valid assignment for its input time exactly once, in lexicographic rank order. It returns an immutable tuple. Candidate and selection functions require a `ClockTime` instance, otherwise raising `TypeError`.
+`candidates` MUST return every valid assignment for its input time exactly once, in lexicographic tie-break order. This enumeration order is separate from selection preference. It returns an immutable tuple. Candidate and selection functions require a `ClockTime` instance, otherwise raising `TypeError`.
 
 ### 3.3 Enumeration and selection
 
 The implementation MUST enumerate the 6⁶ = 46,656 possible assignments once per process, lazily on the first candidate request, and index valid assignments by decoded `ClockTime`. The index is retained for the process lifetime. Every target time MUST have at least one candidate; an empty bucket is an internal invariant failure reported as `RuntimeError`.
 
-For a candidate c and previous pattern p, the change count is the number of indices i for which `c[i] != p[i]`. Every tile has equal cost regardless of its value or area. Selection MUST minimize this count, then choose the lexicographically first candidate among ties. With no previous pattern, selection MUST choose the first candidate directly.
+Selection evaluates complete valid patterns together, so hour choices cannot prematurely consume tiles needed for minutes. Readability favours five-minute contributions from green and blue, additive corrections from yellow, and subtraction from purple only when necessary. Hours favour red over shared blue contributions, subject to those minute-reading preferences.
 
-Selection optimizes only the transition from the displayed pattern to the requested time. It does not plan ahead across future minutes. Retaining a valid previous pattern has cost zero and therefore wins. This makes encoding deterministic for a given time and previous pattern while allowing different histories to produce different displays.
+For candidate c, let P(c), Y(c), and B(c) be the sums of values assigned purple, yellow, and blue respectively. These measure arithmetic contributions, not tile counts or areas. For previous pattern p, let D(c, p) be the number of tile indices i for which `c[i] != p[i]`; with no previous pattern, define D as zero for every candidate.
+
+Selection MUST minimize the following tuple lexicographically, in this exact priority order:
+
+1. **P(c): purple subtraction.** Prefer a pattern without purple whenever one exists; otherwise minimize the number of minutes subtracted.
+2. **Y(c): yellow addition.** Among patterns with the minimum purple total, minimize additive correction, maximizing the portion of minutes built from green and blue.
+3. **B(c): shared hour contribution.** Among patterns tied above, minimize blue's hour contribution, maximizing red's contribution to the fixed hour total.
+4. **D(c, p): changed tiles.** Among equally readable patterns, minimize the number of colours that change. Every tile has equal change cost regardless of its value or area.
+5. **Canonical pattern tuple.** Resolve remaining ties using the tile order and colour tie-break values in §3.1.
+
+These priorities are strict, not a weighted sum. A readability improvement wins even when it changes more tiles. Avoiding purple can require a yellow total greater than four; the unrestricted correction policy in §3.1 still applies. With no previous pattern, selection uses the same readability priorities and final tie-break, rather than simply taking the first enumerated candidate.
+
+Selection optimizes the requested time relative to the displayed pattern without planning ahead across future minutes. A previous pattern is retained when it is valid for the target time and has the best readability score. A valid but less readable previous pattern can be replaced. This makes encoding deterministic for a given time and previous pattern while allowing different histories to produce different displays.
 
 ### 3.4 Worked example
 
 The reference photograph assigns `(PURPLE, GREEN, WHITE, BLUE, YELLOW, RED)` in canonical order. The red 8 and blue 3 yield hour 11. The green 1 and blue 3 yield 20 minutes, yellow 5 adds 5, and purple 1 subtracts 1. The displayed time is **11:24**. The white 2 contributes zero.
+
+This demonstrates decoding, not preferred selection. At startup, §3.3 instead selects `(RED, YELLOW, RED, BLUE, RED, YELLOW)` for 11:24: red totals 8, blue totals 3, and yellow totals 9. Its readability score `(P, Y, B) = (0, 9, 3)` wins because purple is avoidable. This example makes the strict subtraction-last preference explicit.
 
 ## 4. Presentation and window interaction
 
@@ -228,8 +244,9 @@ The implementation's automated tests MUST:
 
 - Independently enumerate all 46,656 assignments and compare candidate sets for all 720 times, verifying validity, coverage, uniqueness, ordering, and the aggregate counts above.
 - Verify the §3.4 example decodes to `(11, 24)`, including the separate positions of the two unit tiles.
-- For every target time, compare selection with an independent minimum-change oracle using all candidates for the preceding minute as previous patterns (wrapping 12:59 to 1:00). Also use each of the six monochrome assignments as a previous pattern, exercising well-formed inputs outside valid clock ranges. Candidate generation remains cached.
-- Verify startup selection, lexicographic ties, zero-cost retention, and equal change cost for unit and eight-valued tiles.
+- For every target time, compare selection with an independent oracle for the full §3.3 priority tuple using all candidates for the preceding minute as previous patterns (wrapping 12:59 to 1:00). Also use each of the six monochrome assignments as a previous pattern, exercising well-formed inputs outside valid clock ranges. Candidate generation remains cached.
+- Verify each priority separately: avoiding purple, minimizing necessary purple, minimizing yellow, preferring red over blue, minimizing changes among equally readable patterns, and applying the final tie-break. Include conflicts where better readability requires more changes.
+- Verify startup selection, retention of an equally readable valid previous pattern, replacement of a less readable valid previous pattern, and equal change cost for unit and eight-valued tiles. Assert the 11:24 startup example in §3.4 and the necessity of purple for exactly 13 of the 720 times; 12:59 is one such time.
 - Check invalid model inputs and demonstrate that decoding out-of-range totals returns raw values without normalization.
 
 ### 8.2 Controller and settings tests
@@ -273,4 +290,4 @@ Offscreen Qt tests can supplement painting and event checks, but macOS window in
 - [Qt QWindow documentation](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QWindow.html) describes system movement/resizing operations and their platform-dependent support. Explicit resizing in §4 enforces the application's aspect ratio.
 - [Qt window flags](https://doc.qt.io/qtforpython-6/PySide6/QtCore/Qt.html) defines the frameless-window facility used by the presentation layer.
 
-The user selected macOS first, a borderless window, minimum colour changes, local hours 1–12, flat tiles, ordinary stacking with remembered geometry, terminal/venv launch, and unrestricted valid assignments. The palette, dependency versions, scale limits, tie order, polling tolerance, and settings schema are concrete defaults adopted by this draft. There are no unresolved design decisions; native GUI validation remains implementation work.
+The user selected macOS first, a borderless window, readability before minimum colour changes, local hours 1–12, flat tiles, ordinary stacking with remembered geometry, terminal/venv launch, and unrestricted valid assignments. The readability priorities are formalized in §3.3 using contribution totals. The palette, dependency versions, scale limits, tie order, polling tolerance, and settings schema are concrete defaults adopted by this draft. There are no unresolved design decisions; native GUI validation remains implementation work.
