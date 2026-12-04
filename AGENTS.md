@@ -2,10 +2,12 @@
 
 ## Project Structure & Module Organization
 
-- `src/fibonacci_clock/` is the application package. Follow the module mapping in [the specification](docs/spec-fibonacci-clock.md#appendix-a-implementation-mapping): `encoding.py` for the clock model, `window.py` for presentation and interaction, `controller.py` for lifecycle coordination, `settings.py` for persistence, and `__main__.py` for launch assembly.
+- `src/fibonacci_clock/` is the application package. Follow the module mapping in [the specification](docs/spec-fibonacci-clock.md#appendix-a-implementation-mapping): `encoding.py` for the clock model, `modes.py` for selection policies, `window.py` for presentation and interaction, `controller.py` for lifecycle coordination, `settings.py` for persistence, `diagnostics.py` for bundled logging and error dialogs, and `__main__.py` for launch assembly.
 - Keep pure clock logic independent of Qt and operating-system services. Keep GUI ownership and concurrency aligned with the specification.
 - `tests/` contains automated tests. Keep model tests independent of a graphical session and separate native GUI acceptance from automated checks.
 - `docs/` contains project specifications and supporting documentation. `docs/s-l1600-1.webp` is the physical-clock reference image; the specification owns the implementation requirements.
+- `scripts/` contains macOS packaging and bundle-verification tools plus checked-in upstream licence resources. See [scripts/README.md](scripts/README.md) for commands, file responsibilities, and licence handling.
+- `build/` contains generated packaging intermediates, icons, staged licences, and DMG staging content. `dist/` contains generated application bundles and disk images. Both directories are ignored; edit their inputs rather than generated files.
 - `.venv/` contains the local Python environment and is a generated directory.
 
 ## Documentation and Specs
@@ -34,6 +36,7 @@ python -m unittest discover -s tests
 - Declare dependencies and console entry points in `pyproject.toml`. Install the project in editable mode to provision the environment; avoid separate dependency-install lists in documentation.
 - `python -m fibonacci_clock` provides the same entry point as `fibonacci-clock`.
 - Use `.venv/bin/python -c "import PySide6; print(PySide6.__version__)"` to check the installed Qt binding version.
+- For app/DMG work, follow [the packaging guide](scripts/README.md). Declare build dependencies in the `build` extra of `pyproject.toml`; keep packaging logic separate from application behavior.
 - Keep dependency declarations and setup instructions consistent with the specification. Add tools and dependencies only when the work requires them.
 
 ## Coding Style & Naming Conventions
@@ -66,4 +69,5 @@ python -m unittest discover -s tests
 
 - The specification owns settings paths, formats, and recovery behaviour. Consult it before changing persistence.
 - Keep virtual environments, bytecode, build artifacts, package metadata, and personal settings out of version control.
+- Keep `scripts/licenses/` as versioned build inputs. Preserve upstream licence and attribution contents, record provenance, and review them when upgrading bundled dependencies. Update the source resources rather than the staged copies under `build/`.
 - Use temporary locations for validation data and avoid overwriting the user's saved application settings.
