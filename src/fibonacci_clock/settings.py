@@ -26,6 +26,7 @@ class AppSettings:
     geometry: Geometry  # Window position and independent dimensions.
     mode: str = modes.DEFAULT_MODE  # Stable identifier of the selected clock mode.
     seconds_display: str = 'none'  # Optional binary seconds strip placement.
+    digital_time: bool = False  # Whether to paint the digital time overlay.
 
 
 class LoadStatus(Enum):
@@ -62,8 +63,11 @@ def load(path: Path) -> LoadResult:
         seconds_display = data.get('seconds_display', 'none')
         if not isinstance(seconds_display, str) or seconds_display not in SECONDS_DISPLAYS:
             raise ValueError('Unknown or invalid seconds display')
+        digital_time = data.get('digital_time', False)
+        if type(digital_time) is not bool:
+            raise ValueError('Invalid digital time preference')
         return LoadResult(LoadStatus.VALID,
-                          AppSettings(Geometry(*fields[1:]), mode, seconds_display))
+                          AppSettings(Geometry(*fields[1:]), mode, seconds_display, digital_time))
     except FileNotFoundError:
         return LoadResult(LoadStatus.MISSING, None)
     except (OSError, ValueError) as error:
@@ -80,7 +84,7 @@ def save(path: Path, settings: AppSettings) -> bool:
                                          dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
             json.dump({'version': 2, **asdict(settings.geometry), 'mode': settings.mode,
-                       'seconds_display': settings.seconds_display}, stream)
+                       'seconds_display': settings.seconds_display, 'digital_time': settings.digital_time}, stream)
             stream.write('\n')
         os.replace(temporary, path)
         return True

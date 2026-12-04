@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import floor
 from PySide6.QtCore import Qt, Signal, QRectF
-from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QKeySequence
+from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QKeySequence, QFontDatabase, QFontMetricsF, QFont
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 from .settings import Geometry
 
@@ -31,6 +31,7 @@ class ClockWindow(QWidget):
     quit_requested = Signal()
     mode_requested = Signal(str)
     seconds_requested = Signal(str)
+    digital_requested = Signal(bool)
     painted = Signal(object)
 
     def __init__(self, pattern,  # Initial complete colour assignment.
@@ -42,6 +43,8 @@ class ClockWindow(QWidget):
         self.pattern = pattern  # Complete pattern consumed by each paint event.
         self.second = 0  # Second belonging to the published minute pattern.
         self.seconds_display = 'none'  # Controller-owned seconds layout.
+        self.display_time = None  # Coherent ClockTime supplied by the controller.
+        self.digital_time = False  # Whether to paint the optional overlay.
         self._drag = None  # Original pointer, geometry, region, and screen snapshot.
         self._allow_close = False  # Controller has finished orderly shutdown.
         self.setWindowTitle('Fibonacci Clock')
@@ -77,6 +80,9 @@ class ClockWindow(QWidget):
             self.seconds_actions[identifier] = choice
         self.seconds_actions['none'].setChecked(True)
         self.seconds_group.triggered.connect(lambda choice: self.seconds_requested.emit(choice.data()))
+        self.digital_action = self.context_menu.addAction('Show Digital Time')  # Independent overlay toggle.
+        self.digital_action.setCheckable(True)
+        self.digital_action.triggered.connect(lambda checked: self.digital_requested.emit(checked))
         self.context_menu.addSeparator()
         self.context_menu.addAction(action)
 
@@ -97,9 +103,11 @@ class ClockWindow(QWidget):
         self.pattern = pattern
         self.update()
 
-    def set_display(self, pattern, second, seconds_display):
+    def set_display(self, pattern, second, seconds_display, time, digital_time):
         """Publish a coherent minute, second, and layout before repainting."""
         self.pattern, self.second, self.seconds_display = pattern, second, seconds_display
+        self.display_time, self.digital_time = time, digital_time
+        self.digital_action.setChecked(digital_time)
         self.seconds_actions[seconds_display].setChecked(True)
         self.update()
 
@@ -109,6 +117,10 @@ class ClockWindow(QWidget):
         try:
             paint_pattern(painter, self.pattern, self.width(), self.height(),
                           self.devicePixelRatioF(), self.second, self.seconds_display)
+            if self.digital_time:
+                paint_digital_time(painter, self.display_time, self.second,
+                                   self.width(), self.height(), self.devicePixelRatioF(),
+                                   self.seconds_display)
         finally:
             painter.end()
         self.painted.emit(self.pattern)
@@ -329,3 +341,43 @@ def display_rectangles(width, height, dpr, seconds_display):
         rectangles.extend((a, area_height, b, pixel_height)
                           for a, b in zip(boundaries, boundaries[1:]))
     return tuple(rectangles)
+
+
+def digital_text(time, second):
+    """Format a coherent twelve-hour sample with fixed leading zeros."""
+    return f'{time.hour:02d}:{time.minute:02d}:{second:02d}'
+
+
+def digital_geometry(width, height, dpr, seconds_display):
+    """Size a stable text box inside the rounded Fibonacci area."""
+    rectangles = display_rectangles(width, height, dpr, seconds_display)
+    area_width = max(r[2] for r in rectangles[:6]) / dpr
+    area_height = max(r[3] for r in rectangles[:6]) / dpr
+    scale = min(width / 650, height / 400)
+    font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setFixedPitch(True)
+    font.setPixelSize(max(1, floor(24 * scale + 0.5)))
+    metrics = QFontMetricsF(font)
+    # Reserve the widest digit advance so the box never moves as time advances.
+    text_width = 6 * max(metrics.horizontalAdvance(str(i)) for i in range(10))
+    text_width += 2 * metrics.horizontalAdvance(':')
+    box_width = min(area_width, text_width + 20 * scale)
+    box_height = min(area_height, metrics.height() + 12 * scale)
+    left = max(0, area_width - 12 * scale - box_width)
+    top = min(12 * scale, max(0, area_height - box_height))
+    return QRectF(left, top, box_width, box_height), font
+
+
+def paint_digital_time(painter, time, second, width, height, dpr, seconds_display):
+    """Overlay centred white text on an opaque black rectangle."""
+    rect, font = digital_geometry(width, height, dpr, seconds_display)
+    painter.save()
+    try:
+        painter.fillRect(rect, QColor('#000000'))
+        painter.setFont(font)
+        painter.setPen(QColor('#FFFFFF'))
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, digital_text(time, second))
+    finally:
+        painter.restore()

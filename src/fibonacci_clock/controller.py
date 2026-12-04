@@ -48,6 +48,7 @@ class ClockController(QObject):
         result = settings.load(self.path)
         self.mode = result.settings.mode if result.settings else modes.DEFAULT_MODE  # Active mode identifier.
         self.seconds_display = result.settings.seconds_display if result.settings else 'none'  # Strip placement.
+        self.digital_time = result.settings.digital_time if result.settings else False  # Overlay visibility.
         geometry = reconcile(result.settings.geometry if result.settings else None, screen_snapshots())
         candidates(ClockTime(12, 0))
         initial = self.time_provider()
@@ -57,12 +58,14 @@ class ClockController(QObject):
         self.window = ClockWindow(self.pattern, geometry,
                                   tuple((key, value.label) for key, value in modes.MODES.items()),
                                   self.mode)
-        self.window.set_display(self.pattern, self.second, self.seconds_display)
+        self.window.set_display(self.pattern, self.second, self.seconds_display,
+                                    self.display_time, self.digital_time)
+        self.window.digital_requested.connect(self.change_digital_time)
         self.window.seconds_requested.connect(self.change_seconds_display)
         self.window.quit_requested.connect(self.shutdown)
         self.window.mode_requested.connect(self.change_mode)
         if result.status != settings.LoadStatus.VALID:
-            settings.save(self.path, settings.AppSettings(geometry, self.mode, self.seconds_display))
+            settings.save(self.path, settings.AppSettings(geometry, self.mode, self.seconds_display, self.digital_time))
         app.installEventFilter(self)
         app.applicationStateChanged.connect(self._activation)
         app.screenAdded.connect(self._screen_change)
@@ -81,8 +84,9 @@ class ClockController(QObject):
         if minute_changed or force_pattern:
             self.pattern = modes.select(self.mode, current.time, self.pattern, self.rng)
         self.display_time, self.second = current.time, current.second
-        if minute_changed or force_pattern or force_layout or (second_changed and self.seconds_display != 'none'):
-            self.window.set_display(self.pattern, self.second, self.seconds_display)
+        if minute_changed or force_pattern or force_layout or (second_changed and (self.seconds_display != 'none' or self.digital_time)):
+            self.window.set_display(self.pattern, self.second, self.seconds_display,
+                                    self.display_time, self.digital_time)
 
     def _schedule(self):
         """Replace the deadline using a fresh wall-clock reading after work."""
@@ -117,10 +121,19 @@ class ClockController(QObject):
         self._save_settings()
         self._schedule()
 
+    def change_digital_time(self, enabled):
+        """Refresh and persist the overlay without reselecting unchanged minutes."""
+        if self.stopping or enabled == self.digital_time:
+            return
+        self.digital_time = enabled
+        self._publish(self.time_provider(), force_layout=True)
+        self._save_settings()
+        self._schedule()
+
     def _save_settings(self):
         """Persist a complete record using the live reconciled window geometry."""
         geometry = reconcile(self.window.record(), screen_snapshots())
-        settings.save(self.path, settings.AppSettings(geometry, self.mode, self.seconds_display))
+        settings.save(self.path, settings.AppSettings(geometry, self.mode, self.seconds_display, self.digital_time))
 
     def shutdown(self):
         """Save reconciled live geometry once, then exit successfully."""

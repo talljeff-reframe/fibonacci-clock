@@ -6,7 +6,7 @@ Target: v1, macOS desktop application
 
 ## Abstract
 
-Fibonacci Clock displays local time through six coloured rectangular tiles with encoding weights of 1, 1, 2, 3, 5, and 8. Colours encode hours and individual minutes. The application presents a borderless, resizable window whose tiles fill its canvas in fixed proportions. Clock modes choose valid representations: Easy Reading prioritizes readability and minimal changes, while Random samples freely from all valid patterns. An optional binary seconds strip occupies the right or bottom edge. The selected mode and seconds layout are remembered between launches.
+Fibonacci Clock displays local time through six coloured rectangular tiles with encoding weights of 1, 1, 2, 3, 5, and 8. Colours encode hours and individual minutes. The application presents a borderless, resizable window whose tiles fill its canvas in fixed proportions. Clock modes choose valid representations: Easy Reading prioritizes readability and minimal changes, while Random samples freely from all valid patterns. An optional binary seconds strip occupies the right or bottom edge. An independent digital overlay can show local time as HH:MM:SS. Display preferences are remembered between launches.
 
 This document defines the application, its module contracts, and its acceptance criteria for implementers and reviewers. The repository implements the clock model, GUI, controller, persistence, shared command-line launcher, and automated tests. Native acceptance evidence and remaining coverage limitations are recorded in §8.3.
 
@@ -40,8 +40,8 @@ The application uses one Qt GUI thread. Its bounded encoding computation, timer 
 | --- | --- | --- | --- |
 | Encoding / §3 | Which patterns represent a time, and which one wins? | Tile identities, arithmetic, model interfaces, candidate generation, Easy Reading selection | Layout in §4 |
 | Modes / §3.5 | Which policy selects the pattern? | Ordered registry, stable identifiers, selector contract, Random selection | Encoding in §§3.1–3.3 |
-| Presentation / §4 | What appears and how is the window manipulated? | Coordinates, palette, painting, dimensions, input, exclusive mode and seconds menus, screen-aware geometry reconciliation | Pattern from §3; geometry record from §6 |
-| Controller / §5 | When does the displayed time change? | Time source, startup, sampling, transitions, shutdown, fatal errors, mode and seconds-layout changes, restoration coordination | Selection in §3; geometry policy in §4; storage in §6 |
+| Presentation / §4 | What appears and how is the window manipulated? | Coordinates, palette, painting, dimensions, input, display preference controls, screen-aware geometry reconciliation | Pattern from §3; geometry record from §6 |
+| Controller / §5 | When does the displayed time change? | Time source, startup, sampling, transitions, shutdown, fatal errors, display preference changes, restoration coordination | Selection in §3; geometry policy in §4; storage in §6 |
 | Settings / §6 | What survives a launch? | Storage schema, record validation, file creation/replacement, write failures | Geometry supplied by §4 through the controller |
 | Launcher / §7 | How is the application installed and run? | Interpreter/dependencies, command and exit contract | Lifecycle in §5 |
 | Validation / §8 | What evidence establishes conformance? | Test scenarios and acceptance evidence | Authoritative behaviour in §§3–7 |
@@ -191,7 +191,7 @@ The controller accepts an injected random generator for tests. Easy Reading igno
 
 ### 4.1 Geometry and palette
 
-The canvas is the entire window content. The Fibonacci area occupies the complete canvas when seconds are hidden, or the space remaining beside the seconds strip defined in §4.4. The table uses normalized coordinates within the Fibonacci area, with its origin at the top-left, x increasing rightwards, and y increasing downwards. Multiply horizontal coordinates by the Fibonacci area's width and vertical coordinates by its height. Tile shapes follow the area's aspect ratio.
+The canvas is the entire window content. The Fibonacci area occupies the complete canvas when the binary strip is hidden, or the space remaining beside the seconds strip defined in §4.4. The table uses normalized coordinates within the Fibonacci area, with its origin at the top-left, x increasing rightwards, and y increasing downwards. Multiply horizontal coordinates by the Fibonacci area's width and vertical coordinates by its height. Tile shapes follow the area's aspect ratio.
 
 | Tile | Left | Top | Width | Height | Fraction of Fibonacci area |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -204,7 +204,7 @@ The canvas is the entire window content. The Fibonacci area occupies the complet
 
 The renderer MUST fill these rectangles with opaque sRGB colours: white `#FFFFFF`, red `#FF0000`, green `#00FF00`, blue `#0000FF`, yellow `#FFFF00`, and purple `#800080`. These are digital palette choices, not colour measurements from the photograph.
 
-The window content MUST contain the coloured tile rectangles and their black outlines, with no gaps, padding, casing, text, or animated transitions. Paint all filled rectangles first, then overlay the unfilled outlines of every Fibonacci tile and enabled seconds cell using an opaque black (`#000000`) pen and no brush. Disable antialiasing. Resizing repaints the existing pattern and seconds without selecting another pattern.
+The window content MUST contain the coloured tile rectangles and their black outlines, with no gaps, padding, casing, or animated transitions. The optional digital overlay in §4.5 is the only text within the canvas. Paint all filled rectangles first, then overlay the unfilled outlines of every Fibonacci tile and enabled seconds cell using an opaque black (`#000000`) pen and no brush. Disable antialiasing. Resizing repaints the existing pattern and seconds without selecting another pattern.
 
 Outline thickness has a constant target of one logical pixel, independent of window size. For device-pixel ratio d, use `max(1, floor(d + 0.5))` physical pixels. Align shared outline centres to the same physical coordinates so overlapping strokes form one line of that thickness. For an odd physical thickness, offset internal stroke centres half a physical pixel toward increasing coordinates; for an even thickness, centre them on the boundary. Inset exterior stroke centres by half the stroke thickness from the canvas edge so the complete outer border remains visible. Use square, miter-joined rectangle corners. Tile interiors retain their fill colour; the outline overlays the existing tile boundary without changing the proportional layout.
 
@@ -216,11 +216,13 @@ For a device-pixel ratio d, calculate physical canvas width and height using `fl
 
 Use a frameless ordinary top-level Qt window. The window MUST have no title bar, toolbar, status bar, or permanent controls. It participates in normal macOS focus and stacking and is not always on top. OS-managed Dock, application-menu, and window-shadow behaviour is allowed. Set the application name and window title metadata to `Fibonacci Clock` for OS identification.
 
-The outer eight logical pixels are invisible resize hit regions. Corners take precedence over edges. Hover MUST show the corresponding resize cursor. A primary-button drag elsewhere in the content moves the window; a secondary click opens a context menu with `Clock Mode` and `Show Seconds` submenus, a separator, and `Quit`, in that order. Command-Q and the OS quit action invoke the same shutdown path. Escape dismisses the context menu rather than quitting.
+The outer eight logical pixels are invisible resize hit regions. Corners take precedence over edges. Hover MUST show the corresponding resize cursor. A primary-button drag elsewhere in the content moves the window; a secondary click opens a context menu with `Clock Mode` and `Show Seconds` submenus, a checkable `Show Digital Time` action, a separator, and `Quit`, in that order. Command-Q and the OS quit action invoke the same shutdown path. Escape dismisses the context menu rather than quitting.
 
 The mode submenu MUST list registry labels in registry order, using checkable `QAction` objects in an exclusive `QActionGroup`. Exactly one action is checked, matching the controller's active identifier. Native Qt styling supplies the selection indicator. The window emits a mode-selection request and synchronizes the checked action when the controller publishes the selected mode. §5 owns the resulting selection and save behaviour. Opening or dismissing the menu leaves the pattern unchanged.
 
 The seconds submenu MUST contain `None`, `Right Edge`, and `Bottom Edge`, in that order, with identifiers `none`, `right`, and `bottom`. Use a separate exclusive `QActionGroup` with exactly one checked action matching the controller's seconds layout. The default is `none`. The window emits a seconds-layout request; §5 owns applying and saving it. Native Qt styling supplies both submenus' selection indicators.
+
+The `Show Digital Time` action is independently checkable and defaults to unchecked. Its checked state matches the controller's digital-display preference. The window emits a Boolean request when it is selected; §5 owns applying and saving it.
 
 For moving, use Qt's `startSystemMove()` when supported, with explicit mouse-delta movement as the fallback. A fallback move MUST retain the initial pointer offset and keep at least a 32 × 32 logical-pixel portion visible on a connected screen.
 
@@ -247,6 +249,16 @@ For `right`, round `15 × physical_canvas_width / 16` using §4.1's rounding rul
 Cell weights MUST be 32, 16, 8, 4, 2, 1, ordered top to bottom at the right edge and left to right at the bottom edge. Encode the sampled second, from 0 through 59, as an unsigned six-bit number. A set bit fills its cell black (`#000000`); a clear bit fills it white (`#FFFFFF`). For example, second 37 sets weights 32, 4, and 1. These cells have no hour or minute contribution.
 
 Use §4.1's common fill-then-outline rendering for both areas. The shared divider and cell borders use the same stroke thickness and physical alignment as Fibonacci tile borders. Exterior strokes are inset at the full canvas perimeter; shared strokes stay centred on their common boundary.
+
+### 4.5 Digital time overlay
+
+When enabled, the digital overlay MUST show the sampled local time in twelve-hour `HH:MM:SS` format, using two digits for every component and no AM/PM indicator. Midnight and noon both use hour `12`. This display is independent of the binary seconds preference.
+
+Paint the overlay after the Fibonacci tiles and binary seconds cells. Use an opaque black rectangle with square corners and white, horizontally and vertically centred text in Qt's system fixed-width font with a monospace style hint and fixed-pitch selection. Enable text antialiasing. The overlay is painted content, so existing mouse movement, resize, and context-menu handling applies over it.
+
+Anchor the rectangle inside the Fibonacci area's top-right corner, keeping it clear of an enabled binary strip. At a 650 × 400 window size, use a 24-logical-pixel font, a 12-pixel offset from the top and right edges, and horizontal/vertical padding of 10/6 pixels. Scale these dimensions by `min(window_width / 650, window_height / 400)`. Round the font pixel size using `floor(size + 0.5)`, with a minimum of one. Use font metrics for the rectangle: six times the widest digit advance plus two colon advances and horizontal padding; font height plus vertical padding. This reserves a constant width as digits change. Clamp rectangle dimensions and position within the rounded Fibonacci area.
+
+The internal presentation interface `set_display(pattern, second, seconds_display, time, digital_time)` accepts a complete pattern, sampled second, binary layout identifier, `ClockTime`, and Boolean overlay preference. `digital_text(time, second)` formats the published sample; geometry and painting helpers use window dimensions and device-pixel ratio. Presentation performs no additional wall-clock read or pattern selection.
 
 ## 5. Timekeeping and lifecycle
 
@@ -278,23 +290,25 @@ The controller accepts an injected zero-argument provider returning `TimeSample`
 
 Use one Qt `PreciseTimer` configured as single-shot. After each successful refresh, the controller MUST take a fresh time reading and arm the timer for `1000 - millisecond + 5` milliseconds. The resulting delay ranges from 6 through 1005 milliseconds and targets five milliseconds after the next whole-second boundary. Read again after refresh work so its duration does not accumulate as drift. There is at most one pending deadline; starting the timer replaces its previous deadline.
 
-Startup, application activation, and a change of mode or seconds layout perform an immediate refresh and replace that deadline. The same schedule applies with seconds hidden. Shutdown and fatal failure stop the timer, and subsequent callbacks MUST NOT rearm it.
+Startup, application activation, and a change of any display preference perform an immediate refresh and replace that deadline. The same schedule applies with both seconds displays disabled. Shutdown and fatal failure stop the timer, and subsequent callbacks MUST NOT rearm it.
 
-On an awake, responsive system, a minute transition and an enabled seconds transition MUST become visible within 500 milliseconds of the boundary. Five milliseconds is the scheduling target; the acceptance tolerance accounts for Qt event and paint delivery. Neither is a hard real-time guarantee under OS suspension or a blocked event loop.
+On an awake, responsive system, a minute transition and an enabled binary or digital seconds transition MUST become visible within 500 milliseconds of the boundary. Five milliseconds is the scheduling target; the acceptance tolerance accounts for Qt event and paint delivery. Neither is a hard real-time guarantee under OS suspension or a blocked event loop.
 
 After sleep, a timer delay, a clock adjustment, or a timezone change, publish the actual sampled time directly. Skipped seconds and minutes are not replayed. A backward clock change follows the same rule. Section 5.2 defines when a sample requires a replacement pattern or repaint.
 
 ### 5.2 Startup, display publication, and shutdown
 
-Startup proceeds in this order: validate launch arguments; create the Qt application; load application settings; restore the mode and seconds layout or their defaults; reconcile geometry through §4.3; build the candidate index; sample local time and select the startup pattern with no previous pattern; initialize the window with its pattern, second, geometry, and menu indicators; perform startup persistence through §6; refresh immediately and arm the timer through §5.1; show the window. Building the index before sampling avoids using a time captured before initialization work.
+Startup proceeds in this order: validate launch arguments; create the Qt application; load application settings; restore all display preferences or their defaults; reconcile geometry through §4.3; build the candidate index; sample local time and select the startup pattern with no previous pattern; initialize the window with its pattern, second, geometry, and menu indicators; perform startup persistence through §6; refresh immediately and arm the timer through §5.1; show the window. Building the index before sampling avoids using a time captured before initialization work.
 
-The controller owns the active mode, process-local random generator, displayed `ClockTime`, `Pattern`, sampled second, and seconds layout. On a changed `ClockTime`, select a complete pattern through the active mode using the displayed pattern as the previous-pattern input. Publish the replacement pattern and second from the same `TimeSample` together on the GUI thread before requesting a repaint. Each paint event consumes a coherent display, including at a minute rollover.
+The controller owns the active mode, process-local random generator, displayed `ClockTime`, `Pattern`, sampled second, seconds layout, and digital-display preference. On a changed `ClockTime`, select a complete pattern through the active mode using the displayed pattern as the previous-pattern input. Publish the replacement pattern and second from the same `TimeSample` together on the GUI thread before requesting a repaint. Each paint event consumes a coherent display, including at a minute rollover.
 
-A second-only change MUST retain the Fibonacci pattern, including in Random mode. With the strip enabled, publish the second and request repainting. With seconds hidden, update the controller's sampled second without requesting a second-only repaint. Unchanged samples retain the display. Exposure and resizing can repaint the existing display without invoking a selector. A twelve-hour offset change or date change with the same `ClockTime` likewise retains the pattern.
+A second-only change MUST retain the Fibonacci pattern, including in Random mode. With either the binary strip or digital overlay enabled, publish the second and request repainting. With both disabled, update the controller's sampled second without requesting a second-only repaint. Unchanged samples retain the display. Exposure and resizing can repaint the existing display without invoking a selector. A twelve-hour offset change or date change with the same `ClockTime` likewise retains the pattern.
 
 Selecting a different clock mode MUST immediately sample local time, select a complete pattern through that mode using the displayed pattern as the previous-pattern input, publish the mode/time/pattern/second together, synchronize the menu indicator, request repainting, and save preferences through §6. This explicit user action can change colours within a minute. Selecting the active mode is a no-op.
 
 Selecting a different seconds layout MUST immediately sample time, apply the layout and sample together, synchronize its menu indicator, request repainting, and save through §6. Select a replacement Fibonacci pattern only if the sampled `ClockTime` changed. Keep the window's dimensions and position unchanged. Selecting the active layout is a no-op. Opening or dismissing either menu leaves the selected pattern unchanged.
+
+Toggling digital time MUST sample immediately, publish the sample and overlay preference together, synchronize its checked action, repaint, and save through §6. Select a replacement Fibonacci pattern only if `ClockTime` changed. Keep geometry unchanged and replace the pending timer deadline through §5.1. A request for the already active Boolean value is a no-op.
 
 Quit MUST stop the timer, end any active drag, attempt the settings save in §6, close the window, and exit successfully. An ordinary window-close event follows this same path. Terminal interruption through Ctrl-C MUST request orderly shutdown; integrate SIGINT handling with the boundary timer's Python callbacks. Forced process termination carries no save guarantee.
 
@@ -302,19 +316,19 @@ Malformed settings and failed saves follow §6 recovery rules. An encoding invar
 
 ## 6. Settings persistence
 
-The settings module owns `~/.fibonacci-clock/geometry.json`, resolving `~` to the user's home directory. Window geometry, the selected mode, and the seconds layout are persisted together. Colour history, sampled time, and random-generator state are process-local. This is the sole settings location.
+The settings module owns `~/.fibonacci-clock/geometry.json`, resolving `~` to the user's home directory. Window geometry, the selected mode, seconds layout, and digital-display preference are persisted together. Colour history, sampled time, and random-generator state are process-local. This is the sole settings location.
 
 The UTF-8 JSON object has this shape:
 
 ```json
-{"version": 2, "x": 100, "y": 100, "width": 650, "height": 400, "mode": "easy_reading", "seconds_display": "none"}
+{"version": 2, "x": 100, "y": 100, "width": 650, "height": 400, "mode": "easy_reading", "seconds_display": "none", "digital_time": false}
 ```
 
-Coordinates identify the top-left corner in Qt's global logical coordinate space. The top-level JSON value MUST be an object. Each required geometry/version value MUST be an integer excluding booleans; version MUST equal 2, and width and height MUST both be positive. The optional `mode` field defaults to `easy_reading` when absent. When present it MUST be a string identifying a registered mode; invalid types and unknown identifiers make the whole record unusable. The optional `seconds_display` field defaults to `none` when absent. When present it MUST be a string equal to `none`, `right`, or `bottom`; an invalid type or value makes the entire record unusable. Ignore additional keys. Invalid UTF-8, invalid JSON, a non-object value, missing required fields, incorrect types, or another version make the entire record unusable. Offscreen coordinates and oversized positive dimensions are structurally valid and are reconciled by §4.3.
+Coordinates identify the top-left corner in Qt's global logical coordinate space. The top-level JSON value MUST be an object. Each required geometry/version value MUST be an integer excluding booleans; version MUST equal 2, and width and height MUST both be positive. The optional `mode` field defaults to `easy_reading` when absent. When present it MUST be a string identifying a registered mode; invalid types and unknown identifiers make the whole record unusable. The optional `seconds_display` field defaults to `none` when absent. When present it MUST be a string equal to `none`, `right`, or `bottom`; an invalid type or value makes the entire record unusable. The optional `digital_time` field defaults to `false` when absent. When present it MUST be a JSON Boolean; any other type makes the entire record unusable. Ignore additional keys. Invalid UTF-8, invalid JSON, a non-object value, missing required fields, incorrect types, or another version make the entire record unusable. Offscreen coordinates and oversized positive dimensions are structurally valid and are reconciled by §4.3.
 
-The internal `AppSettings` record contains a `Geometry`, mode identifier, and `seconds_display` identifier; `LoadResult` contains the load status and an `AppSettings` record or `None`. Loading MUST report a valid record, a missing file, or an unusable file to the controller. A missing file is a normal first launch. Read errors and unusable records MUST issue one concise warning on standard error and return no record; the controller then obtains default geometry from §4.3 and selects Easy Reading with seconds hidden. These conditions are nonfatal.
+The internal `AppSettings` record contains a `Geometry`, mode identifier, `seconds_display` identifier, and `digital_time` Boolean; `LoadResult` contains the load status and an `AppSettings` record or `None`. Loading MUST report a valid record, a missing file, or an unusable file to the controller. A missing file is a normal first launch. Read errors and unusable records MUST issue one concise warning on standard error and return no record; the controller then obtains default geometry from §4.3 and selects Easy Reading with both seconds displays disabled. These conditions are nonfatal.
 
-When the file is missing or unusable, startup MUST automatically create `~/.fibonacci-clock/` if needed and write the reconciled default geometry, Easy Reading identifier, and `none` seconds layout after successful window initialization. An unusable file is replaced in full, rather than partially merged. A valid existing file is retained at startup, including a file with absent optional fields. On each mode change, seconds-layout change, and orderly shutdown, save both preferences and live geometry after reconciliation through §4.3 as one complete record. Every write includes both `mode` and `seconds_display`.
+When the file is missing or unusable, startup MUST automatically create `~/.fibonacci-clock/` if needed and write the reconciled default geometry, Easy Reading identifier, `none` seconds layout, and `false` digital preference after successful window initialization. An unusable file is replaced in full, rather than partially merged. A valid existing file is retained at startup, including a file with absent optional fields. On each display-preference change and orderly shutdown, save all preferences and live geometry after reconciliation through §4.3 as one complete record. Every write includes `mode`, `seconds_display`, and `digital_time`.
 
 All writes MUST use a temporary file in the settings directory followed by atomic replacement. A directory-creation or write failure MUST warn on standard error, preserve any existing file, clean up the temporary file where possible, and allow normal application operation or successful orderly exit. A failed write leaves the active preferences and display unchanged. A subsequent preference change or orderly shutdown retries a complete-record save. Multiple independently launched instances are permitted; the last successful save wins.
 
@@ -357,7 +371,7 @@ The implementation's automated tests MUST:
 
 ### 8.2 Controller, geometry, and settings tests
 
-Controller tests MUST inject a controllable time provider and drive sample callbacks without real sleeping. Cover launch mid-minute, repeated samples, 11:59 to 12:00, 12:59 to 1:00, midnight, noon, backward changes, skipped minutes, timezone changes, and a resumed clock. Verify that sampling invokes selection only for changed display times, that selection receives the previous displayed pattern, and that each publication replaces all six colours and its sampled second together. Exercise all second values in both modes and verify that second-only updates never invoke selection. With seconds hidden, verify that they request no repaint. Check every millisecond input to `next_tick_delay`, a fresh scheduling read after refresh work, replacement of a pending deadline after activation or preference changes, and no rearming after ordinary or fatal shutdown.
+Controller tests MUST inject a controllable time provider and drive sample callbacks without real sleeping. Cover launch mid-minute, repeated samples, 11:59 to 12:00, 12:59 to 1:00, midnight, noon, backward changes, skipped minutes, timezone changes, and a resumed clock. Verify that sampling invokes selection only for changed display times, that selection receives the previous displayed pattern, and that each publication replaces all six colours and its sampled second together. Exercise all second values in both modes and verify that second-only updates never invoke selection. With both seconds displays disabled, verify that they request no repaint. Check every millisecond input to `next_tick_delay`, a fresh scheduling read after refresh work, replacement of a pending deadline after activation or preference changes, and no rearming after ordinary or fatal shutdown.
 
 Geometry tests MUST exercise the pure §4 functions with synthetic screen snapshots. Cover all resize edges and corners, anchored geometry, rounding and clamping, negative screen coordinates, removed displays, oversized windows, and available-screen geometry smaller than the nominal minimum. Verify that horizontal edge drags preserve height, vertical edge drags preserve width, and corner drags independently apply both deltas. From 650 × 400, bottom-right drags `(65, −39)` and `(65, −41)` produce 715 × 361 and 715 × 359 respectively. Verify arbitrary-aspect-ratio geometry round trips through shutdown and restoration.
 
@@ -375,18 +389,20 @@ Controller/menu tests MUST cover immediate switching at a minute boundary, same-
 
 Seconds tests MUST verify all 60 binary values and both bit orders, complete pixel coverage of both layouts at §8.2's shapes and scales, and shared divider and cell-border rendering. Verify immediate menu switching without geometry changes, exclusive indicators, same-option no-ops, saved layout restoration, absent-field defaults preserving geometry, invalid-field whole-record recovery, complete-record writes, and retry after save failure.
 
+Digital-overlay tests MUST cover leading zeros, hour/minute rollovers, all combinations of binary layouts and clock modes, coherent publication, and second-only repainting with the binary strip hidden. Verify toggle indication, immediate persistence, restored state, absent-field defaults, invalid-field recovery, and retry after save failure. At minimum, default, wide, tall, square, and odd window dimensions and device-pixel ratios 1, 1.5, and 2, verify contained placement, white text on opaque black, stable width, scaling, and clearance from the binary strip. Inspect representative rendered previews and exercise the native menu action.
+
 ### 8.3 macOS acceptance
 
 Before marking the implementation complete, record the macOS version, Python version, PySide6 version, architecture, and tested display scales. Manually verify:
 
 - The default display and reference pattern have the specified arrangement, colours, and no permanent controls.
-- Every edge and corner resizes its corresponding dimensions independently; primary dragging moves; resize cursors, both submenu selections, context-menu Quit, Command-Q, and OS quit work.
+- Every edge and corner resizes its corresponding dimensions independently; primary dragging moves; resize cursors, both submenu selections, the digital toggle, context-menu Quit, Command-Q, and OS quit work.
 - Run the short instrumented GUI timing cases in the native session and confirm that second changes retain Fibonacci colours while the enabled strip advances. Use test-injected time to exercise transitions without waiting for natural minute boundaries.
 - Sleep/resume and system time or timezone changes recover through the sample loop without replaying skipped minutes.
 - Retina rendering and movement between available display scales leave no cracks or stale pixels. Record a coverage limitation if a second display scale is unavailable.
 - Size and position survive relaunch, and disconnecting a monitor leaves the clock reachable.
 
-Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, proportional tile rendering, independent corner resizing, arbitrary-aspect-ratio restoration, controller transitions, mode and seconds-submenu mouse selection, immediate preference updates, binary seconds rollover, single-shot timer delivery, and persistence coordination. Whole-canvas automated rendering checks cover default, wide, tall, square, and odd-sized canvases at device-pixel ratios 1, 1.5, and 2, including both seconds-strip layouts and all 60 second values at scale 1. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
+Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, proportional tile rendering, independent corner resizing, arbitrary-aspect-ratio restoration, controller transitions, mode and seconds-submenu mouse selection, immediate preference updates, binary seconds rollover, single-shot timer delivery, digital-toggle mouse selection, digital timer-to-paint delivery, and persistence coordination. Whole-canvas automated rendering checks cover default, wide, tall, square, and odd-sized canvases at device-pixel ratios 1, 1.5, and 2, including both seconds-strip layouts and all 60 second values at scale 1. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
 
 ## Appendix A: Implementation mapping
 
@@ -394,7 +410,7 @@ Offscreen Qt tests supplement native macOS validation. On the development Apple 
 | --- | --- |
 | `src/fibonacci_clock/encoding.py` | §3 types, arithmetic, candidate index, selection |
 | `src/fibonacci_clock/modes.py` | §3.5 ordered mode registry, selector policies, generic dispatch |
-| `src/fibonacci_clock/window.py` | §4 Fibonacci and seconds painting, exclusive preference menus, interaction, Qt screen integration, pure geometry policy and reconciliation |
+| `src/fibonacci_clock/window.py` | §4 Fibonacci, binary seconds, and digital overlay painting, exclusive preference menus, interaction, Qt screen integration, pure geometry policy and reconciliation |
 | `src/fibonacci_clock/controller.py` | §5 TimeSample provider, boundary timer, coherent display publication, preference switching, restoration and shutdown coordination |
 | `src/fibonacci_clock/settings.py` | §6 application-settings validation, loading, directory creation, atomic saving |
 | `src/fibonacci_clock/__main__.py` | §7 argument parsing and application assembly |
