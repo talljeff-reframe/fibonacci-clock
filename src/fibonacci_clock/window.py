@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import floor
 from PySide6.QtCore import Qt, Signal, QRectF
-from PySide6.QtGui import QColor, QPainter, QAction, QActionGroup, QKeySequence
+from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 from .settings import Geometry
 
@@ -253,8 +253,36 @@ def tile_rectangles(width, height, dpr):
 
 
 def paint_pattern(painter, pattern, width, height, dpr):
-    """Fill proportional tiles over the complete device-pixel canvas."""
-    for (left, top, right, bottom), colour in zip(
-            tile_rectangles(width, height, dpr), pattern):
-        painter.fillRect(QRectF(left/dpr, top/dpr, (right-left)/dpr,
-                                (bottom-top)/dpr), QColor(PALETTE[colour]))
+    """Fill the canvas, then overlay crisp, shared black tile outlines."""
+    rectangles = tile_rectangles(width, height, dpr)
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        for (left, top, right, bottom), colour in zip(rectangles, pattern):
+            painter.fillRect(QRectF(left/dpr, top/dpr, (right-left)/dpr,
+                                    (bottom-top)/dpr), QColor(PALETTE[colour]))
+
+        # Work in physical pixels so fractional display scales cannot blur strokes.
+        painter.scale(1/dpr, 1/dpr)
+        stroke = max(1, floor(dpr + 0.5))
+        pen = QPen(QColor('#000000'))
+        pen.setWidthF(stroke)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        pixel_width = floor(width*dpr + 0.5)
+        pixel_height = floor(height*dpr + 0.5)
+        for left, top, right, bottom in rectangles:
+            x1 = outline_coordinate(left, pixel_width, stroke)
+            x2 = outline_coordinate(right, pixel_width, stroke)
+            y1 = outline_coordinate(top, pixel_height, stroke)
+            y2 = outline_coordinate(bottom, pixel_height, stroke)
+            painter.drawRect(QRectF(x1, y1, x2-x1, y2-y1))
+    finally:
+        painter.restore()
+
+
+def outline_coordinate(boundary, extent, stroke):
+    """Align shared stroke centres and keep exterior strokes inside the canvas."""
+    centre = boundary + (stroke % 2) / 2
+    return max(stroke/2, min(extent-stroke/2, centre))
