@@ -8,7 +8,7 @@ Target: v1, macOS desktop application
 
 Fibonacci Clock displays local time through six coloured squares whose side lengths are 1, 1, 2, 3, 5, and 8 units. Colours encode hours and individual minutes. The application presents a borderless, resizable window with the arrangement of the reference physical clock. At each minute transition it selects a representation using the readability preferences in §3.3, then minimizes tile-colour changes among equally readable patterns.
 
-This document defines the application, its module contracts, and its acceptance criteria for implementers and reviewers. The repository contains Python packaging, an installed development environment, and a command-line launcher scaffold. The clock model, GUI, controller, persistence, and application tests remain to be implemented.
+This document defines the application, its module contracts, and its acceptance criteria for implementers and reviewers. The repository implements the clock model, GUI, controller, persistence, shared command-line launcher, and automated tests. Native acceptance evidence and remaining coverage limitations are recorded in §8.3.
 
 ## Contents
 
@@ -247,7 +247,7 @@ The named interpreter is a prerequisite. Installation instructions MUST call out
 
 Declare `fibonacci-clock = "fibonacci_clock.__main__:main"` in the `[project.scripts]` table of `pyproject.toml`. The `fibonacci-clock` command and `python -m fibonacci_clock` MUST invoke the same launcher and accept no application configuration arguments. `--help` prints usage and exits 0 without opening a window. Unknown arguments print an error and usage on standard error and exit 2. Successful help, ordinary quit, and Ctrl-C exit 0; runtime fatal errors use §5.2. Missing dependencies are installation errors, resolved through the setup command above.
 
-Testing uses the Python standard library's `unittest`; Qt interaction tests can use `PySide6.QtTest`. Runtime execution requires a graphical macOS login session. Pure encoding tests run independently of a display server. The packaging and shared launcher scaffold are established; the application test suite accompanies implementation of the clock modules.
+Testing uses the Python standard library's `unittest`; Qt interaction tests can use `PySide6.QtTest`. Runtime execution requires a graphical macOS login session. Pure encoding tests run independently of a display server. The packaging, shared launcher, clock modules, and application test suite are implemented.
 
 ## 8. Acceptance and validation
 
@@ -289,7 +289,7 @@ Before marking the implementation complete, record the macOS version, Python ver
 - Retina rendering and movement between available display scales leave no cracks or stale pixels. Record a coverage limitation if a second display scale is unavailable.
 - Size and position survive relaunch, and disconnecting a monitor leaves the clock reachable.
 
-Offscreen Qt tests can supplement painting and event checks, but macOS window interaction and timing acceptance require an actual GUI session. No GUI compatibility claim is established by this document alone.
+Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, tile-colour rendering, pointer-driven corner resizing, controller transitions, and persistence coordination. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
 
 ## Appendix A: Implementation mapping
 

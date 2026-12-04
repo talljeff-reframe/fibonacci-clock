@@ -1,20 +1,48 @@
-"""Command-line entry point shared by console and module execution."""
+"""Shared console and module entry point."""
 
 import argparse
+import signal
 import sys
 
 
 def main() -> int:
-    """Parse launch arguments and report the application scaffold's status."""
-    parser = argparse.ArgumentParser(
-        prog="fibonacci-clock",
-        description="Display a Fibonacci clock on the desktop.",
-    )
+    """Validate arguments, initialize Qt, and run the clock lifecycle."""
+    parser = argparse.ArgumentParser(prog='fibonacci-clock', description='Display a Fibonacci clock on the desktop.')
     parser.parse_args()
-    # Replace this diagnostic with application assembly during implementation.
-    print("The clock GUI has not been implemented yet.", file=sys.stderr)
-    return 1
+    from PySide6.QtWidgets import QApplication
+    from .controller import ClockController
+
+    app = QApplication([])
+    app.setApplicationName('Fibonacci Clock')
+    app.setQuitOnLastWindowClosed(False)
+    controller = None
+    old_hook = sys.excepthook
+    old_signal = signal.getsignal(signal.SIGINT)
+
+    def exception_hook(kind, error, traceback):
+        """Catch exceptions escaping Python callbacks invoked by Qt."""
+        if controller is not None:
+            controller.fatal(error)
+        else:
+            print(f'Fibonacci Clock failed: {error}', file=sys.stderr)
+            app.exit(1)
+
+    try:
+        sys.excepthook = exception_hook
+        controller = ClockController(app)
+        signal.signal(signal.SIGINT, lambda *_: controller.shutdown())
+        controller.start()
+        return app.exec()
+    except Exception as error:
+        if controller is not None:
+            controller.fatal(error)
+        else:
+            print(f'Fibonacci Clock failed: {error}', file=sys.stderr)
+        return 1
+    finally:
+        sys.excepthook = old_hook
+        signal.signal(signal.SIGINT, old_signal)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     raise SystemExit(main())
