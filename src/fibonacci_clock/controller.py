@@ -1,12 +1,30 @@
 """Clock lifecycle coordination on the Qt GUI thread."""
 
 from pathlib import Path
+from dataclasses import dataclass
 import sys
 from random import Random
 from PySide6.QtCore import QObject, QTimer, Qt, QEvent, QDateTime
 from .encoding import ClockTime, candidates
 from . import modes, settings
 from .window import ClockWindow, reconcile, screen_snapshots
+
+
+@dataclass(frozen=True)
+class TimeSample:
+    time: ClockTime  # Minute-level input for the Fibonacci selector.
+    second: int  # Civil second, from 0 through 59.
+    millisecond: int  # Fraction of that second, from 0 through 999.
+
+    def __post_init__(self):
+        """Validate a coherent local-time sample at the provider boundary."""
+        if not isinstance(self.time, ClockTime):
+            raise TypeError('Expected ClockTime')
+        for value, maximum in ((self.second, 59), (self.millisecond, 999)):
+            if type(value) is not int:
+                raise TypeError('Time components must be integers')
+            if not 0 <= value <= maximum:
+                raise ValueError('Time component outside range')
 
 
 class ClockController(QObject):
@@ -21,25 +39,30 @@ class ClockController(QObject):
         self.time_provider = time_provider or local_time  # Fresh local-time sampler.
         self.stopping = False  # Idempotence guard across all quit paths.
         self.window = None  # Created after startup model selection.
-        self.timer = QTimer(self)  # Periodic wall-clock sampler.
+        self.timer = QTimer(self)  # One pending wall-clock boundary refresh.
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.timer.setInterval(250)
+        self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.sample)
         self._screens = set()  # Screens already connected to geometry notifications.
         self.rng = rng if rng is not None else Random()  # Shared randomness for selectors.
         result = settings.load(self.path)
         self.mode = result.settings.mode if result.settings else modes.DEFAULT_MODE  # Active mode identifier.
+        self.seconds_display = result.settings.seconds_display if result.settings else 'none'  # Strip placement.
         geometry = reconcile(result.settings.geometry if result.settings else None, screen_snapshots())
         candidates(ClockTime(12, 0))
-        self.display_time = self.time_provider()  # Time represented by the published pattern.
+        initial = self.time_provider()
+        self.display_time = initial.time  # Minute represented by the published pattern.
+        self.second = initial.second  # Second captured together with that minute.
         self.pattern = modes.select(self.mode, self.display_time, None, self.rng)  # Complete immutable display state.
         self.window = ClockWindow(self.pattern, geometry,
                                   tuple((key, value.label) for key, value in modes.MODES.items()),
                                   self.mode)
+        self.window.set_display(self.pattern, self.second, self.seconds_display)
+        self.window.seconds_requested.connect(self.change_seconds_display)
         self.window.quit_requested.connect(self.shutdown)
         self.window.mode_requested.connect(self.change_mode)
         if result.status != settings.LoadStatus.VALID:
-            settings.save(self.path, settings.AppSettings(geometry, self.mode))
+            settings.save(self.path, settings.AppSettings(geometry, self.mode, self.seconds_display))
         app.installEventFilter(self)
         app.applicationStateChanged.connect(self._activation)
         app.screenAdded.connect(self._screen_change)
@@ -47,35 +70,57 @@ class ClockController(QObject):
         self._connect_screens()
 
     def start(self):
-        """Show initialized state and begin sampling."""
+        """Refresh immediately, show the clock, and arm the next boundary."""
+        self.sample()
         self.window.show()
-        self.timer.start()
+
+    def _publish(self, current, force_pattern=False, force_layout=False):
+        """Install one sample atomically, selecting colours only when necessary."""
+        minute_changed = current.time != self.display_time
+        second_changed = current.second != self.second
+        if minute_changed or force_pattern:
+            self.pattern = modes.select(self.mode, current.time, self.pattern, self.rng)
+        self.display_time, self.second = current.time, current.second
+        if minute_changed or force_pattern or force_layout or (second_changed and self.seconds_display != 'none'):
+            self.window.set_display(self.pattern, self.second, self.seconds_display)
+
+    def _schedule(self):
+        """Replace the deadline using a fresh wall-clock reading after work."""
+        if not self.stopping:
+            self.timer.start(next_tick_delay(self.time_provider().millisecond))
 
     def sample(self):
-        """Replace the display only when its civil minute changes."""
+        """Publish current civil time and schedule the next second boundary."""
         if self.stopping:
             return
-        current = self.time_provider()
-        if current != self.display_time:
-            pattern = modes.select(self.mode, current, self.pattern, self.rng)
-            self.display_time, self.pattern = current, pattern
-            self.window.set_pattern(pattern)
+        self._publish(self.time_provider())
+        self._schedule()
 
     def change_mode(self, mode):
-        """Apply a distinct mode immediately and persist its current preferences."""
+        """Apply a distinct mode immediately and persist current preferences."""
         if self.stopping or mode == self.mode:
             return
-        current = self.time_provider()
-        pattern = modes.select(mode, current, self.pattern, self.rng)
-        self.mode, self.display_time, self.pattern = mode, current, pattern
+        self.mode = mode
+        self._publish(self.time_provider(), force_pattern=True)
         self.window.set_mode(mode)
-        self.window.set_pattern(pattern)
         self._save_settings()
+        self._schedule()
+
+    def change_seconds_display(self, layout):
+        """Apply and save a seconds layout without rerandomizing the minute."""
+        if self.stopping or layout == self.seconds_display:
+            return
+        if layout not in settings.SECONDS_DISPLAYS:
+            raise ValueError('Unknown seconds display')
+        self.seconds_display = layout
+        self._publish(self.time_provider(), force_layout=True)
+        self._save_settings()
+        self._schedule()
 
     def _save_settings(self):
         """Persist a complete record using the live reconciled window geometry."""
         geometry = reconcile(self.window.record(), screen_snapshots())
-        settings.save(self.path, settings.AppSettings(geometry, self.mode))
+        settings.save(self.path, settings.AppSettings(geometry, self.mode, self.seconds_display))
 
     def shutdown(self):
         """Save reconciled live geometry once, then exit successfully."""
@@ -126,7 +171,13 @@ class ClockController(QObject):
         self.window.apply_geometry(reconcile(self.window.record(), screen_snapshots()))
 
 
-def local_time():
+def local_time() -> TimeSample:
     """Read current OS-local civil time without caching its timezone."""
     value = QDateTime.currentDateTime().time()
-    return ClockTime(value.hour() % 12 or 12, value.minute())
+    return TimeSample(ClockTime(value.hour() % 12 or 12, value.minute()),
+                      value.second(), value.msec())
+
+
+def next_tick_delay(millisecond: int) -> int:
+    """Target five milliseconds into the next whole wall-clock second."""
+    return 1000 - millisecond + 5

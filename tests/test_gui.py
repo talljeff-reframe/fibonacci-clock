@@ -9,7 +9,7 @@ from unittest.mock import patch
 import unittest
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
-from fibonacci_clock.controller import ClockController
+from fibonacci_clock.controller import ClockController, TimeSample
 from fibonacci_clock.encoding import ClockTime, decode
 from fibonacci_clock.settings import Geometry, load, save
 from fibonacci_clock.window import Screen, reconcile, resize_geometry, visible_move, hit_region
@@ -59,7 +59,7 @@ class ControllerTests(unittest.TestCase):
         self.temp=TemporaryDirectory()  # Isolated settings root.
         self.path=Path(self.temp.name)/'.fibonacci-clock'/'geometry.json'  # Test storage path.
         self.time=ClockTime(11,59)  # Mutable injected civil time.
-        self.controller=ClockController(APP,lambda:self.time,self.path)  # Lifecycle under test.
+        self.controller=ClockController(APP,lambda:TimeSample(self.time, 0, 750),self.path)  # Lifecycle under test.
 
     def tearDown(self):
         """Release Qt resources and isolated settings after each case."""
@@ -93,7 +93,7 @@ class ControllerTests(unittest.TestCase):
         )
         for data, valid in records:
             self.path.write_text(data)
-            other = ClockController(APP, lambda: self.time, self.path)
+            other = ClockController(APP, lambda: TimeSample(self.time, 0, 750), self.path)
             if valid:
                 self.assertEqual(self.path.read_text(), data)
                 self.assertEqual(other.window.record().width, 301)
@@ -111,7 +111,7 @@ class ControllerTests(unittest.TestCase):
         expected = reconcile(Geometry(10, 20, 303, 607), screen_snapshots())
         self.controller.window.apply_geometry(expected)
         self.controller.shutdown()
-        other = ClockController(APP, lambda: self.time, self.path)
+        other = ClockController(APP, lambda: TimeSample(self.time, 0, 750), self.path)
         self.assertEqual(other.window.record(), expected)
         other.window.finish_close()
         APP.removeEventFilter(other)
@@ -121,7 +121,7 @@ class ControllerTests(unittest.TestCase):
         """Failed initial saves are retried; fatal shutdown does not save."""
         self.path.unlink()
         with patch('fibonacci_clock.settings.save',return_value=False) as writer:
-            other=ClockController(APP,lambda:self.time,self.path)
+            other=ClockController(APP,lambda:TimeSample(self.time, 0, 750),self.path)
             other.shutdown()
             self.assertEqual(writer.call_count,2)
         APP.removeEventFilter(other)
@@ -141,15 +141,26 @@ class ControllerTests(unittest.TestCase):
     def check_timer_phase(self, phase):
         """Measure one injected transition through the real event loop."""
         self.controller.start()
-        QTest.qWait(phase)
-        self.time=ClockTime(12,0)
-        painted=[]
-        self.controller.window.painted.connect(lambda p:painted.append((monotonic(),decode(p))))
-        start=monotonic()
-        while not any(t==(12,0) for _,t in painted) and monotonic()-start<1:
-            QTest.qWait(10)
-        arrival=next(stamp for stamp,t in painted if t==(12,0))
-        self.assertLessEqual(arrival-start,0.5)
+        self.controller.timer.stop()
+        start = monotonic()
+        boundary = start + phase / 1000
+
+        def clock():
+            """Advance a coherent wall-clock sample across the boundary."""
+            remaining = boundary - monotonic()
+            if remaining > 0:
+                return TimeSample(ClockTime(11, 59), 59, max(0, 999-int(remaining*1000)))
+            return TimeSample(ClockTime(12, 0), 0, min(999, int(-remaining*1000)))
+
+        self.controller.time_provider = clock
+        painted = []
+        self.controller.window.painted.connect(lambda p: painted.append((monotonic(), decode(p))))
+        self.controller.sample()
+        while not any(t == (12, 0) for _, t in painted) and monotonic()-start < 1.5:
+            QTest.qWait(5)
+        arrival = next(stamp for stamp, t in painted if t == (12, 0))
+        self.assertGreaterEqual(arrival, boundary)
+        self.assertLessEqual(arrival-boundary, 0.5)
 
     def test_render_and_resize_interaction(self):
         """Sample every tile and exercise pointer-driven resizing."""

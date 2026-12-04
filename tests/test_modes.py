@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from fibonacci_clock import modes, settings
-from fibonacci_clock.controller import ClockController
+from fibonacci_clock.controller import ClockController, TimeSample
 from fibonacci_clock.encoding import ClockTime, candidates, decode, select_pattern
 
 APP = QApplication.instance() or QApplication([])
@@ -66,7 +66,7 @@ class ModeIntegrationTests(unittest.TestCase):
 
     def create_controller(self):
         """Track a controller for reliable signal and widget cleanup."""
-        controller = ClockController(APP, lambda: self.time, self.path, self.rng)
+        controller = ClockController(APP, lambda: TimeSample(self.time, 0, 750), self.path, self.rng)
         self.controllers.append(controller)
         return controller
 

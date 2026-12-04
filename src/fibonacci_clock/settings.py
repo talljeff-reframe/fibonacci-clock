@@ -10,6 +10,8 @@ import os
 
 from . import modes
 
+SECONDS_DISPLAYS = ('none', 'right', 'bottom')
+
 
 @dataclass(frozen=True)
 class Geometry:
@@ -23,6 +25,7 @@ class Geometry:
 class AppSettings:
     geometry: Geometry  # Window position and independent dimensions.
     mode: str = modes.DEFAULT_MODE  # Stable identifier of the selected clock mode.
+    seconds_display: str = 'none'  # Optional binary seconds strip placement.
 
 
 class LoadStatus(Enum):
@@ -56,7 +59,11 @@ def load(path: Path) -> LoadResult:
         mode = data.get('mode', modes.DEFAULT_MODE)
         if not isinstance(mode, str) or mode not in modes.MODES:
             raise ValueError('Unknown or invalid clock mode')
-        return LoadResult(LoadStatus.VALID, AppSettings(Geometry(*fields[1:]), mode))
+        seconds_display = data.get('seconds_display', 'none')
+        if not isinstance(seconds_display, str) or seconds_display not in SECONDS_DISPLAYS:
+            raise ValueError('Unknown or invalid seconds display')
+        return LoadResult(LoadStatus.VALID,
+                          AppSettings(Geometry(*fields[1:]), mode, seconds_display))
     except FileNotFoundError:
         return LoadResult(LoadStatus.MISSING, None)
     except (OSError, ValueError) as error:
@@ -72,7 +79,8 @@ def save(path: Path, settings: AppSettings) -> bool:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
                                          dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({'version': 2, **asdict(settings.geometry), 'mode': settings.mode}, stream)
+            json.dump({'version': 2, **asdict(settings.geometry), 'mode': settings.mode,
+                       'seconds_display': settings.seconds_display}, stream)
             stream.write('\n')
         os.replace(temporary, path)
         return True

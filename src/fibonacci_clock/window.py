@@ -30,6 +30,7 @@ class Screen:
 class ClockWindow(QWidget):
     quit_requested = Signal()
     mode_requested = Signal(str)
+    seconds_requested = Signal(str)
     painted = Signal(object)
 
     def __init__(self, pattern,  # Initial complete colour assignment.
@@ -39,6 +40,8 @@ class ClockWindow(QWidget):
         """Create an undecorated clock with invisible interaction regions."""
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.pattern = pattern  # Complete pattern consumed by each paint event.
+        self.second = 0  # Second belonging to the published minute pattern.
+        self.seconds_display = 'none'  # Controller-owned seconds layout.
         self._drag = None  # Original pointer, geometry, region, and screen snapshot.
         self._allow_close = False  # Controller has finished orderly shutdown.
         self.setWindowTitle('Fibonacci Clock')
@@ -62,6 +65,18 @@ class ClockWindow(QWidget):
             self.mode_actions[identifier] = choice
         self.mode_group.triggered.connect(lambda choice: self.mode_requested.emit(choice.data()))
         self.set_mode(active_mode)
+        seconds_menu = self.context_menu.addMenu('Show Seconds')
+        self.seconds_group = QActionGroup(self)  # Exclusive seconds layout indicator.
+        self.seconds_group.setExclusive(True)
+        self.seconds_actions = {}  # Layout identifiers mapped to menu actions.
+        for identifier, label in (('none', 'None'), ('right', 'Right Edge'), ('bottom', 'Bottom Edge')):
+            choice = seconds_menu.addAction(label)
+            choice.setCheckable(True)
+            choice.setData(identifier)
+            self.seconds_group.addAction(choice)
+            self.seconds_actions[identifier] = choice
+        self.seconds_actions['none'].setChecked(True)
+        self.seconds_group.triggered.connect(lambda choice: self.seconds_requested.emit(choice.data()))
         self.context_menu.addSeparator()
         self.context_menu.addAction(action)
 
@@ -82,12 +97,18 @@ class ClockWindow(QWidget):
         self.pattern = pattern
         self.update()
 
+    def set_display(self, pattern, second, seconds_display):
+        """Publish a coherent minute, second, and layout before repainting."""
+        self.pattern, self.second, self.seconds_display = pattern, second, seconds_display
+        self.seconds_actions[seconds_display].setChecked(True)
+        self.update()
+
     def paintEvent(self, event):
-        """Fill shared device-pixel boundaries without strokes or gaps."""
+        """Paint the coherent display with shared, crisp black borders."""
         painter = QPainter(self)
         try:
             paint_pattern(painter, self.pattern, self.width(), self.height(),
-                          self.devicePixelRatioF())
+                          self.devicePixelRatioF(), self.second, self.seconds_display)
         finally:
             painter.end()
         self.painted.emit(self.pattern)
@@ -144,7 +165,7 @@ class ClockWindow(QWidget):
         return super().event(event)
 
     def contextMenuEvent(self, event):
-        """Offer clock-mode choices and Quit using native menu actions."""
+        """Offer display preferences and Quit using native menu actions."""
         self.context_menu.exec(event.globalPos())
 
     def closeEvent(self, event):
@@ -252,15 +273,19 @@ def tile_rectangles(width, height, dpr):
     return tuple(rectangles)
 
 
-def paint_pattern(painter, pattern, width, height, dpr):
+def paint_pattern(painter, pattern, width, height, dpr, second=0, seconds_display='none'):
     """Fill the canvas, then overlay crisp, shared black tile outlines."""
-    rectangles = tile_rectangles(width, height, dpr)
+    rectangles = display_rectangles(width, height, dpr, seconds_display)
+    colours = [PALETTE[colour] for colour in pattern]
+    if seconds_display != 'none':
+        colours.extend('#000000' if second & (1 << bit) else '#FFFFFF'
+                       for bit in range(5, -1, -1))
     painter.save()
     try:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        for (left, top, right, bottom), colour in zip(rectangles, pattern):
+        for (left, top, right, bottom), colour in zip(rectangles, colours):
             painter.fillRect(QRectF(left/dpr, top/dpr, (right-left)/dpr,
-                                    (bottom-top)/dpr), QColor(PALETTE[colour]))
+                                    (bottom-top)/dpr), QColor(colour))
 
         # Work in physical pixels so fractional display scales cannot blur strokes.
         painter.scale(1/dpr, 1/dpr)
@@ -286,3 +311,21 @@ def outline_coordinate(boundary, extent, stroke):
     """Align shared stroke centres and keep exterior strokes inside the canvas."""
     centre = boundary + (stroke % 2) / 2
     return max(stroke/2, min(extent-stroke/2, centre))
+
+
+def display_rectangles(width, height, dpr, seconds_display):
+    """Partition Fibonacci and binary cells within one physical-pixel canvas."""
+    pixel_width = floor(width*dpr + 0.5)
+    pixel_height = floor(height*dpr + 0.5)
+    area_width = floor(pixel_width*15/16 + 0.5) if seconds_display == 'right' else pixel_width
+    area_height = floor(pixel_height*15/16 + 0.5) if seconds_display == 'bottom' else pixel_height
+    rectangles = list(tile_rectangles(area_width, area_height, 1))
+    if seconds_display == 'right':
+        boundaries = [floor(i*pixel_height/6 + 0.5) for i in range(7)]
+        rectangles.extend((area_width, a, pixel_width, b)
+                          for a, b in zip(boundaries, boundaries[1:]))
+    elif seconds_display == 'bottom':
+        boundaries = [floor(i*pixel_width/6 + 0.5) for i in range(7)]
+        rectangles.extend((a, area_height, b, pixel_height)
+                          for a, b in zip(boundaries, boundaries[1:]))
+    return tuple(rectangles)
