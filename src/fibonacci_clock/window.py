@@ -7,7 +7,14 @@ from PySide6.QtGui import QColor, QPainter, QAction, QKeySequence
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 from .settings import Geometry
 
-TILES = ((3, 2, 1), (4, 2, 1), (3, 0, 2), (0, 0, 3), (0, 3, 5), (5, 0, 8))
+TILES = (
+    (1/4, 1/4, 1/8, 1/4),
+    (3/8, 1/4, 1/8, 1/4),
+    (1/4, 0, 1/4, 1/4),
+    (0, 0, 1/4, 1/2),
+    (0, 1/2, 1/2, 1/2),
+    (1/2, 0, 1/2, 1),
+)
 PALETTE = ('#FFFFFF', '#FF0000', '#0000FF', '#00FF00', '#FFFF00', '#800080')
 
 
@@ -25,7 +32,7 @@ class ClockWindow(QWidget):
     painted = Signal(object)
 
     def __init__(self, pattern,  # Initial complete colour assignment.
-                 geometry: Geometry):  # Reconciled startup position and scale.
+                 geometry: Geometry):  # Reconciled startup position and dimensions.
         """Create an undecorated clock with invisible interaction regions."""
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.pattern = pattern  # Complete pattern consumed by each paint event.
@@ -41,12 +48,12 @@ class ClockWindow(QWidget):
         self.addAction(action)
 
     def apply_geometry(self, geometry):
-        """Apply logical coordinates and an integral layout scale."""
-        self.setGeometry(geometry.x, geometry.y, 13 * geometry.scale, 8 * geometry.scale)
+        """Apply independent logical position and dimensions."""
+        self.setGeometry(geometry.x, geometry.y, geometry.width, geometry.height)
 
     def record(self):
         """Snapshot live geometry for reconciliation or persistence."""
-        return Geometry(self.x(), self.y(), max(1, self.width() // 13))
+        return Geometry(self.x(), self.y(), self.width(), self.height())
 
     def set_pattern(self, pattern):
         """Publish all six colours before requesting a repaint."""
@@ -57,12 +64,8 @@ class ClockWindow(QWidget):
         """Fill shared device-pixel boundaries without strokes or gaps."""
         painter = QPainter(self)
         try:
-            dpr = self.devicePixelRatioF()
-            scale = self.width() / 13
-            for (x, y, side), colour in zip(TILES, self.pattern):
-                left, top, right, bottom = [floor(v * scale * dpr + 0.5) / dpr
-                                            for v in (x, y, x + side, y + side)]
-                painter.fillRect(QRectF(left, top, right-left, bottom-top), QColor(PALETTE[colour]))
+            paint_pattern(painter, self.pattern, self.width(), self.height(),
+                          self.devicePixelRatioF())
         finally:
             painter.end()
         self.painted.emit(self.pattern)
@@ -90,7 +93,7 @@ class ClockWindow(QWidget):
             else:
                 result = visible_move(Geometry(floor(geometry.x + delta.x() + 0.5),
                                                floor(geometry.y + delta.y() + 0.5),
-                                               geometry.scale), screens)
+                                               geometry.width, geometry.height), screens)
             self.apply_geometry(result)
         else:
             region = hit_region(event.position().x(), event.position().y(), self.width(), self.height())
@@ -153,52 +156,59 @@ def choose_screen(geometry, screens, resize=False):
     """Select by overlap, with the specified resize/restore tie rules."""
     if not screens:
         raise RuntimeError('No desktop screen available')
-    areas = [max(0, min(geometry.x+13*geometry.scale, s.x+s.width)-max(geometry.x,s.x)) *
-             max(0, min(geometry.y+8*geometry.scale, s.y+s.height)-max(geometry.y,s.y)) for s in screens]
+    areas = [max(0, min(geometry.x+geometry.width, s.x+s.width)-max(geometry.x,s.x)) *
+             max(0, min(geometry.y+geometry.height, s.y+s.height)-max(geometry.y,s.y)) for s in screens]
     winners = [s for s, area in zip(screens, areas) if area == max(areas)]
     if len(winners) == 1 and max(areas):
         return winners[0]
     if resize:
-        cx, cy = geometry.x+6.5*geometry.scale, geometry.y+4*geometry.scale
+        cx, cy = geometry.x+geometry.width/2, geometry.y+geometry.height/2
         for s in winners:
             if s.x <= cx < s.x+s.width and s.y <= cy < s.y+s.height:
                 return s
     return next((s for s in screens if s.primary), screens[0])
 
 
-def clamp_scale(scale, screen):
-    """Respect available space, including unusually small displays."""
-    maximum = min(screen.width // 13, screen.height // 8)
-    if maximum < 1:
-        raise RuntimeError('Screen is too small for the clock')
-    return max(min(20, maximum), min(maximum, scale))
+def clamp_dimensions(width, height, screen):
+    """Constrain each axis independently to its minimum and available space."""
+    if screen.width < 1 or screen.height < 1:
+        raise RuntimeError('Screen has no available canvas')
+    return (max(min(260, screen.width), min(screen.width, width)),
+            max(min(160, screen.height), min(screen.height, height)))
 
 
 def reconcile(geometry, screens):
     """Fit saved or default geometry entirely inside the selected screen."""
-    screen = choose_screen(geometry, screens) if geometry else next((s for s in screens if s.primary), screens[0])
-    scale = clamp_scale(geometry.scale if geometry else 50, screen)
-    x = geometry.x if geometry else floor(screen.x+(screen.width-13*scale)/2+0.5)
-    y = geometry.y if geometry else floor(screen.y+(screen.height-8*scale)/2+0.5)
-    return Geometry(max(screen.x, min(x, screen.x+screen.width-13*scale)),
-                    max(screen.y, min(y, screen.y+screen.height-8*scale)), scale)
+    if not screens:
+        raise RuntimeError('No desktop screen available')
+    screen = (choose_screen(geometry, screens) if geometry else
+              next((s for s in screens if s.primary), screens[0]))
+    width, height = clamp_dimensions(geometry.width if geometry else 650,
+                                     geometry.height if geometry else 400, screen)
+    x = geometry.x if geometry else floor(screen.x+(screen.width-width)/2+0.5)
+    y = geometry.y if geometry else floor(screen.y+(screen.height-height)/2+0.5)
+    return Geometry(max(screen.x, min(x, screen.x+screen.width-width)),
+                    max(screen.y, min(y, screen.y+screen.height-height)), width, height)
 
 
 def resize_geometry(original, region, dx, dy, screen):
-    """Project corner motion while preserving the opposite anchor."""
-    u, v = (-dx if 'l' in region else dx), (-dy if 't' in region else dy)
-    change = (13*u+8*v)/233 if len(region)==2 else u/13 if region in ('l','r') else v/8
-    scale = clamp_scale(floor(original.scale+change+0.5), screen)
-    dw, dh = 13*(scale-original.scale), 8*(scale-original.scale)
-    x = original.x - (dw if 'l' in region else 0 if 'r' in region else dw/2)
-    y = original.y - (dh if 't' in region else 0 if 'b' in region else dh/2)
-    return Geometry(floor(x+0.5), floor(y+0.5), scale)
+    """Resize the dragged axes independently, anchoring the opposite edges."""
+    width = original.width
+    height = original.height
+    if 'l' in region or 'r' in region:
+        width += -dx if 'l' in region else dx
+    if 't' in region or 'b' in region:
+        height += -dy if 't' in region else dy
+    width, height = clamp_dimensions(floor(width+0.5), floor(height+0.5), screen)
+    x = original.x + original.width - width if 'l' in region else original.x
+    y = original.y + original.height - height if 't' in region else original.y
+    return Geometry(x, y, width, height)
 
 
 def visible_move(geometry, screens):
     """Keep at least a small draggable portion on a connected screen."""
-    options = [Geometry(max(s.x-13*geometry.scale+32, min(geometry.x,s.x+s.width-32)),
-                        max(s.y-8*geometry.scale+32, min(geometry.y,s.y+s.height-32)), geometry.scale)
+    options = [Geometry(max(s.x-geometry.width+32, min(geometry.x,s.x+s.width-32)),
+                        max(s.y-geometry.height+32, min(geometry.y,s.y+s.height-32)), geometry.width, geometry.height)
                for s in screens]
     return min(options, key=lambda g: (g.x-geometry.x)**2+(g.y-geometry.y)**2)
 
@@ -206,3 +216,25 @@ def visible_move(geometry, screens):
 def hit_region(x, y, width, height):
     """Identify invisible resize edges, with corners taking precedence."""
     return ('l' if x < 8 else 'r' if x >= width-8 else '') + ('t' if y < 8 else 'b' if y >= height-8 else '')
+
+
+def tile_rectangles(width, height, dpr):
+    """Partition the rounded device canvas using shared normalized boundaries."""
+    pixel_width = floor(width * dpr + 0.5)
+    pixel_height = floor(height * dpr + 0.5)
+    rectangles = []
+    for x, y, w, h in TILES:
+        left = floor(x * pixel_width + 0.5)
+        top = floor(y * pixel_height + 0.5)
+        right = floor((x+w) * pixel_width + 0.5)
+        bottom = floor((y+h) * pixel_height + 0.5)
+        rectangles.append((left, top, right, bottom))
+    return tuple(rectangles)
+
+
+def paint_pattern(painter, pattern, width, height, dpr):
+    """Fill proportional tiles over the complete device-pixel canvas."""
+    for (left, top, right, bottom), colour in zip(
+            tile_rectangles(width, height, dpr), pattern):
+        painter.fillRect(QRectF(left/dpr, top/dpr, (right-left)/dpr,
+                                (bottom-top)/dpr), QColor(PALETTE[colour]))

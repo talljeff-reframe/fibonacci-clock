@@ -6,7 +6,7 @@ Target: v1, macOS desktop application
 
 ## Abstract
 
-Fibonacci Clock displays local time through six coloured squares whose side lengths are 1, 1, 2, 3, 5, and 8 units. Colours encode hours and individual minutes. The application presents a borderless, resizable window with the arrangement of the reference physical clock. At each minute transition it selects a representation using the readability preferences in §3.3, then minimizes tile-colour changes among equally readable patterns.
+Fibonacci Clock displays local time through six coloured rectangular tiles with encoding weights of 1, 1, 2, 3, 5, and 8. Colours encode hours and individual minutes. The application presents a borderless, resizable window whose tiles fill its canvas in fixed proportions. At each minute transition it selects a representation using the readability preferences in §3.3, then minimizes tile-colour changes among equally readable patterns.
 
 This document defines the application, its module contracts, and its acceptance criteria for implementers and reviewers. The repository implements the clock model, GUI, controller, persistence, shared command-line launcher, and automated tests. Native acceptance evidence and remaining coverage limitations are recorded in §8.3.
 
@@ -30,7 +30,7 @@ The application is a readable, minute-resolution desktop clock. Its content cons
 
 V1 targets macOS 14 or later, with Apple Silicon as the acceptance platform. It runs from a repository checkout and virtual environment. Windows and Linux support, application bundles, installers, login startup, alarms, seconds, AM/PM indicators, timezone selectors, themes, tile labels, legends, and animations are outside v1 scope. The application has no network dependency at runtime.
 
-The user-supplied photograph establishes tile placement, not an exact colour calibration or a requirement to reproduce its physical casing. Section 4 defines the reproducible digital appearance.
+The reference photograph illustrates tile placement and time decoding. Section 4 owns the proportional digital layout and palette.
 
 ## 2. Architecture and ownership
 
@@ -51,7 +51,7 @@ The module interfaces in §3 are repository-owned contracts for the controller a
 
 ### 3.1 Tile identities and colour contributions
 
-A tile's value is its side length in layout units, not its area. A pattern assigns exactly one colour to each of six distinct tiles. Both unit tiles retain separate identities even though they have equal arithmetic weight.
+A tile's value is its encoding weight. Section 4 defines its display area independently. A pattern assigns exactly one colour to each of six distinct tiles. Both unit tiles retain separate identities even though they have equal arithmetic weight.
 
 The canonical tile order is `one_left`, `one_right`, `two`, `three`, `five`, `eight`, with values `(1, 1, 2, 3, 5, 8)`. All pattern tuples, comparison operations, and model tests use this order.
 
@@ -146,22 +146,24 @@ This demonstrates decoding, not preferred selection. At startup, §3.3 instead s
 
 ### 4.1 Geometry and palette
 
-The layout coordinate origin is the top-left corner, x increases rightwards, and y increases downwards. The canvas measures 13 by 8 units.
+The canvas uses normalized coordinates with its origin at the top-left, x increasing rightwards, and y increasing downwards. Each rectangle's horizontal coordinates are multiplied by the actual canvas width and its vertical coordinates by the actual canvas height. Tile shapes follow the window's aspect ratio.
 
-| Tile | x | y | Width | Height |
-| --- | ---: | ---: | ---: | ---: |
-| one_left | 3 | 2 | 1 | 1 |
-| one_right | 4 | 2 | 1 | 1 |
-| two | 3 | 0 | 2 | 2 |
-| three | 0 | 0 | 3 | 3 |
-| five | 0 | 3 | 5 | 5 |
-| eight | 5 | 0 | 8 | 8 |
+| Tile | Left | Top | Width | Height | Fraction of canvas area |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| one_left | 1/4 | 1/4 | 1/8 | 1/4 | 1/32 |
+| one_right | 3/8 | 1/4 | 1/8 | 1/4 | 1/32 |
+| two | 1/4 | 0 | 1/4 | 1/4 | 1/16 |
+| three | 0 | 0 | 1/4 | 1/2 | 1/8 |
+| five | 0 | 1/2 | 1/2 | 1/2 | 1/4 |
+| eight | 1/2 | 0 | 1/2 | 1 | 1/2 |
 
 The renderer MUST fill these rectangles with opaque sRGB colours: white `#FFFFFF`, red `#FF0000`, green `#00FF00`, blue `#0000FF`, yellow `#FFFF00`, and purple `#800080`. These are digital palette choices, not colour measurements from the photograph.
 
 The window content MUST contain only these rectangles, with no gaps, separators, padding, casing, text, or animated transitions. Paint using filled rectangles without pen strokes or antialiasing. At high DPI, shared edges MUST use the same rounded device-pixel coordinate, including the outer canvas bounds, so rounding creates neither cracks nor uncovered pixels. Resizing repaints the existing pattern without selecting another one.
 
-Window dimensions use Qt logical pixels. Represent size by an integer scale s: width `13s`, height `8s`. The default scale is 50 (650 × 400); the minimum is 20 (260 × 160). Constrain the maximum scale to the largest integer that fits the chosen screen's available rectangle. If that maximum is smaller than 20, it takes precedence over the normal minimum.
+Window geometry consists of integer `x`, `y`, `width`, and `height` values in Qt logical pixels. Width and height are independent. The default size is 650 × 400; the minimum width is 260 and the minimum height is 160. Clamp each dimension to its minimum and the chosen screen's available dimension. If the screen is smaller than a minimum, its available dimension takes precedence for that axis. A screen with no positive available width or height is an initialization error.
+
+For a device-pixel ratio d, calculate physical canvas width and height using `floor(logical_dimension × d + 0.5)`. Calculate shared physical tile boundaries from those complete physical dimensions using the same rounding rule, then divide by d for Qt painter coordinates. The outermost boundaries coincide with the canvas edges. Each paint MUST cover the actual window dimensions, including sizes applied by the operating system.
 
 ### 4.2 Window controls
 
@@ -171,13 +173,9 @@ The outer eight logical pixels are invisible resize hit regions. Corners take pr
 
 For moving, use Qt's `startSystemMove()` when supported, with explicit mouse-delta movement as the fallback. A fallback move MUST retain the initial pointer offset and keep at least a 32 × 32 logical-pixel portion visible on a connected screen.
 
-Resizing MUST use pointer capture and explicit geometry updates. Let s0 be the scale at drag start, and let dx and dy be pointer displacement from that start in global logical pixels. Define outward displacement u as dx for a right edge or −dx for a left edge, and v as dy for a bottom edge or −dy for a top edge. Compute the tentative scale as follows:
+Resizing MUST use pointer capture and explicit geometry updates. Let dx and dy be pointer displacement from drag start in global logical pixels. Left-edge dragging changes tentative width by −dx; right-edge dragging changes it by dx. Top-edge dragging changes tentative height by −dy; bottom-edge dragging changes it by dy. A corner combines its two edges independently. An edge drag preserves the perpendicular dimension.
 
-- Left or right edge: `s0 + u / 13`.
-- Top or bottom edge: `s0 + v / 8`.
-- Corner: `s0 + (13u + 8v) / 233`, projecting pointer displacement onto the aspect-ratio diagonal, where `233 = 13² + 8²`.
-
-Round the tentative scale using `floor(scale + 0.5)`, then clamp it to §4.1 limits. Keep the original opposite corner anchored for corner resizing. For edge resizing, keep the opposite edge's midpoint anchored, rounding its resulting top-left coordinates using the same rounding rule. Always derive geometry from the drag-start state to avoid accumulated rounding error. Release pointer capture when the drag ends or the window loses interaction capture.
+Round tentative dimensions using `floor(dimension + 0.5)` and clamp them independently to §4.1 limits. Keep each dragged axis's opposite edge anchored; preserve position on an undragged axis. Derive every update from the original drag-start rectangle to avoid accumulated rounding error. Release pointer capture when the drag ends or the window loses interaction capture.
 
 The screen containing the greatest area of the window at drag start supplies the resize limit; ties use the screen containing its centre, then the primary screen. Fullscreen and maximize controls are outside the application's v1 interface.
 
@@ -185,7 +183,7 @@ The screen containing the greatest area of the window at drag start supplies the
 
 `window.py` owns size limits, screen selection, and geometry reconciliation. Implement these calculations as pure functions accepting plain geometry values and screen available-rectangle snapshots, including primary-screen identity. Qt screen discovery and geometry application belong to the window integration layer. `settings.py` performs file operations and record validation; it consumes no Qt screen objects and duplicates none of these calculations. The controller coordinates loading, reconciliation, window initialization, and saving.
 
-With no usable geometry record, centre the default-sized window in the primary screen's available rectangle, applying §4.1 limits. With a usable record, choose the screen with the largest intersection with the saved rectangle, using the primary screen for ties or no intersection. Clamp the scale to that screen's limits, then clamp x and y so the complete window fits its available rectangle. Round centred coordinates using `floor(coordinate + 0.5)`.
+With no usable geometry record, centre the default-sized window in the primary screen's available rectangle, applying §4.1 limits. With a usable record, choose the screen with the largest intersection with the saved rectangle, using the primary screen for ties or no intersection. Clamp width and height independently to that screen's limits, then clamp x and y so the complete window fits its available rectangle. Round centred coordinates using `floor(coordinate + 0.5)`.
 
 Apply the same reconciliation to the live geometry when the desktop's screen arrangement or available geometry changes. End any active drag before applying the reconciled geometry, so its original anchor cannot restore an obsolete screen position. Reconciliation returns geometry values; it performs no persistence itself.
 
@@ -213,15 +211,15 @@ Malformed settings and failed saves follow §6 recovery rules. An encoding invar
 
 ## 6. Geometry persistence
 
-The settings module owns `~/.fibonacci-clock/geometry.json`, resolving `~` to the user's home directory. Only geometry is persisted; colour history and time are process-local. This is the sole settings location; no migration from other paths is required.
+The settings module owns `~/.fibonacci-clock/geometry.json`, resolving `~` to the user's home directory. Only geometry is persisted; colour history and time are process-local. This is the sole settings location.
 
 The UTF-8 JSON object has this shape:
 
 ```json
-{"version": 1, "x": 100, "y": 100, "scale": 50}
+{"version": 2, "x": 100, "y": 100, "width": 650, "height": 400}
 ```
 
-Coordinates identify the top-left corner in Qt's global logical coordinate space. The top-level JSON value MUST be an object. Each required value MUST be an integer excluding booleans; version MUST equal 1 and scale MUST be positive. Ignore additional keys. Invalid UTF-8, invalid JSON, a non-object value, missing required fields, incorrect types, or another version make the entire record unusable. Offscreen coordinates and oversized positive scales are structurally valid and are reconciled by §4.3.
+Coordinates identify the top-left corner in Qt's global logical coordinate space. The top-level JSON value MUST be an object. Each required value MUST be an integer excluding booleans; version MUST equal 2, and width and height MUST both be positive. Ignore additional keys. Invalid UTF-8, invalid JSON, a non-object value, missing required fields, incorrect types, or another version make the entire record unusable. Offscreen coordinates and oversized positive dimensions are structurally valid and are reconciled by §4.3.
 
 Loading MUST report a valid record, a missing file, or an unusable file to the controller. A missing file is a normal first launch. Read errors and unusable records MUST issue one concise warning on standard error and return no record; the controller then obtains default geometry from §4.3. These conditions are nonfatal.
 
@@ -270,9 +268,11 @@ The implementation's automated tests MUST:
 
 Controller tests MUST inject a controllable time provider and drive sample callbacks without real sleeping. Cover launch mid-minute, repeated samples, 11:59 to 12:00, 12:59 to 1:00, midnight, noon, backward changes, skipped minutes, timezone changes, and a resumed clock. Verify that only changed display times invoke selection, that selection receives the previous displayed pattern, and that each publication replaces all six colours together.
 
-Geometry tests MUST exercise the pure §4 functions with synthetic screen snapshots. Cover all resize edges and corners, anchored geometry, rounding and clamping, negative screen coordinates, removed displays, oversized windows, and available-screen geometry smaller than the nominal minimum. Include the bottom-right drags `(65, −39)` and `(65, −41)` from the default size: both produce scale 52 (676 × 416), verifying that opposing-axis movement avoids a discontinuous growth-to-shrink switch.
+Geometry tests MUST exercise the pure §4 functions with synthetic screen snapshots. Cover all resize edges and corners, anchored geometry, rounding and clamping, negative screen coordinates, removed displays, oversized windows, and available-screen geometry smaller than the nominal minimum. Verify that horizontal edge drags preserve height, vertical edge drags preserve width, and corner drags independently apply both deltas. From 650 × 400, bottom-right drags `(65, −39)` and `(65, −41)` produce 715 × 361 and 715 × 359 respectively. Verify arbitrary-aspect-ratio geometry round trips through shutdown and restoration.
 
 Settings tests MUST use temporary home directories and cover automatic directory/file creation, invalid UTF-8 and JSON, non-object records, invalid fields and versions, read/write failures, atomic replacement, and nonfatal shutdown after a save failure. Controller integration tests MUST verify that missing or unusable files are written with reconciled defaults at startup, valid files are retained at startup, and shutdown writes the reconciled live geometry. Verify a failed startup write is retried at orderly shutdown. Tests MUST leave the user's actual settings untouched.
+
+Rendering tests MUST compare every rendered pixel against an independent expected canvas for default, wide, tall, square, and odd-sized windows at device-pixel ratios 1, 1.5, and 2. Verify complete coverage, tile placement, and consistently rounded shared boundaries. Resizing MUST retain the selected pattern.
 
 A GUI timing test MUST inject a time provider positioned just before a minute transition and advance it across that transition while the real 250-millisecond Qt timer and paint event delivery operate. Measure elapsed monotonic time from the injected transition to completion of the first paint containing the replacement pattern. Assert the §5.1 tolerance and fail the event-loop wait after one second. Repeat representative timer phases as separate cases. This checks timer-to-paint integration without waiting for a natural minute boundary; it is not a hard real-time guarantee under OS suspension.
 
@@ -283,13 +283,13 @@ Launch tests MUST cover help, unknown arguments, normal quit, Ctrl-C, and inject
 Before marking the implementation complete, record the macOS version, Python version, PySide6 version, architecture, and tested display scales. Manually verify:
 
 - The default display and reference pattern have the specified arrangement, colours, and no permanent controls.
-- Every edge and corner resizes while preserving proportions; primary dragging moves; resize cursors, context-menu Quit, Command-Q, and OS quit work.
+- Every edge and corner resizes its corresponding dimensions independently; primary dragging moves; resize cursors, context-menu Quit, Command-Q, and OS quit work.
 - Run the short instrumented GUI timing cases in the native session and confirm that unchanged sampled minutes keep their colours. Use test-injected time to exercise transitions without waiting for natural minute boundaries.
 - Sleep/resume and system time or timezone changes recover through the sample loop without replaying skipped minutes.
 - Retina rendering and movement between available display scales leave no cracks or stale pixels. Record a coverage limitation if a second display scale is unavailable.
 - Size and position survive relaunch, and disconnecting a monitor leaves the clock reachable.
 
-Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, tile-colour rendering, pointer-driven corner resizing, controller transitions, and persistence coordination. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
+Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, proportional tile rendering, independent corner resizing, arbitrary-aspect-ratio restoration, controller transitions, and persistence coordination. Whole-canvas automated rendering checks cover default, wide, tall, square, and odd-sized canvases at device-pixel ratios 1, 1.5, and 2. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
 
 ## Appendix A: Implementation mapping
 
@@ -306,9 +306,9 @@ Offscreen Qt tests supplement native macOS validation. On the development Apple 
 
 ## Appendix B: References and decision record
 
-- The project discussion and supplied physical-clock photograph establish the arithmetic and layout; the self-contained tables in §§3–4 are the implementation source of truth.
+- The project discussion establishes time arithmetic and proportional layout. The physical-clock photograph illustrates decoding. The self-contained tables in §§3–4 are the implementation source of truth.
 - [PySide6 6.12.1 package metadata](https://pypi.org/project/PySide6/6.12.1/) supplies the chosen release and macOS wheel baseline, checked 2026-12-04.
 - [Qt QWindow documentation](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QWindow.html) describes system movement/resizing operations and their platform-dependent support. Explicit resizing in §4 enforces the application's aspect ratio.
 - [Qt window flags](https://doc.qt.io/qtforpython-6/PySide6/QtCore/Qt.html) defines the frameless-window facility used by the presentation layer.
 
-The user selected macOS first, a borderless window, readability before minimum colour changes, local hours 1–12, flat tiles, ordinary stacking with remembered geometry, terminal/venv launch, and unrestricted valid assignments. The readability priorities are formalized in §3.3 using contribution totals. The palette, dependency versions, scale limits, tie order, polling tolerance, and settings schema are concrete defaults adopted by this draft. There are no unresolved design decisions; native GUI validation remains implementation work.
+The application profile targets macOS with a borderless, freely resizable window, proportional tiles, local hours 1–12, and ordinary stacking with remembered geometry. Section 3 owns readability priorities and valid assignments; §4 owns presentation and dimension limits; §5 owns update timing; §6 owns settings; and §7 owns the runtime baseline. Section 8 records validation requirements and coverage limitations.

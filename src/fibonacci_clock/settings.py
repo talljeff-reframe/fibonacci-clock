@@ -13,7 +13,8 @@ import os
 class Geometry:
     x: int  # Global logical left coordinate.
     y: int  # Global logical top coordinate.
-    scale: int  # Logical pixels per layout unit.
+    width: int  # Window width in logical pixels.
+    height: int  # Window height in logical pixels.
 
 
 class LoadStatus(Enum):
@@ -39,11 +40,11 @@ def load(path: Path) -> LoadResult:
         data = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(data, dict):
             raise ValueError('Expected an object')
-        fields = [data.get(k) for k in ('version', 'x', 'y', 'scale')]
+        fields = [data.get(k) for k in ('version', 'x', 'y', 'width', 'height')]
         if any(type(v) is not int for v in fields):
             raise ValueError('Expected integer fields')
-        if fields[0] != 1 or fields[3] <= 0:
-            raise ValueError('Unsupported version or invalid scale')
+        if fields[0] != 2 or fields[3] <= 0 or fields[4] <= 0:
+            raise ValueError('Unsupported version or invalid dimensions')
         return LoadResult(LoadStatus.VALID, Geometry(*fields[1:]))
     except FileNotFoundError:
         return LoadResult(LoadStatus.MISSING, None)
@@ -60,7 +61,7 @@ def save(path: Path, geometry: Geometry) -> bool:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
                                          dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({'version': 1, **asdict(geometry)}, stream)
+            json.dump({'version': 2, **asdict(geometry)}, stream)
             stream.write('\n')
         os.replace(temporary, path)
         return True

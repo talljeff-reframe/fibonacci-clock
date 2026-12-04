@@ -20,28 +20,37 @@ SCREEN = Screen(0,0,1920,1080,True)
 
 
 class GeometryTests(unittest.TestCase):
-    def test_projection_and_anchors(self):
-        """Check every drag direction and the opposing-axis regression."""
-        g=Geometry(100,100,50)
-        for region,dx,dy in [('rb',65,40),('lt',-65,-40),('rt',65,-40),('lb',-65,40),
-                             ('l',-65,0),('r',65,0),('t',0,-40),('b',0,40)]:
-            result=resize_geometry(g,region,dx,dy,SCREEN)
-            self.assertEqual(result.scale,55)
-            if 'l' in region: self.assertEqual(result.x+13*result.scale,g.x+650)
-            if 't' in region: self.assertEqual(result.y+8*result.scale,g.y+400)
-        for dy in (-39,-41):
-            self.assertEqual(resize_geometry(g,'rb',65,dy,SCREEN).scale,52)
-        self.assertEqual(hit_region(1,1,650,400),'lt')
-        self.assertEqual(hit_region(300,200,650,400),'')
+    def test_independent_axes_and_anchors(self):
+        """Each edge affects only its axis; corners preserve opposite anchors."""
+        original = Geometry(100, 100, 650, 400)
+        for region in ('l', 'r', 't', 'b', 'lt', 'rt', 'lb', 'rb'):
+            with self.subTest(region=region):
+                result = resize_geometry(original, region, 65, -41, SCREEN)
+                expected_width = 585 if 'l' in region else 715 if 'r' in region else 650
+                expected_height = 441 if 't' in region else 359 if 'b' in region else 400
+                self.assertEqual((result.width, result.height), (expected_width, expected_height))
+                self.assertEqual(result.x + result.width if 'l' in region else result.x,
+                                 750 if 'l' in region else 100)
+                self.assertEqual(result.y + result.height if 't' in region else result.y,
+                                 500 if 't' in region else 100)
+        self.assertEqual(resize_geometry(original, 'rb', -999, -999, SCREEN),
+                         Geometry(100, 100, 260, 160))
+        self.assertEqual(resize_geometry(original, 'rb', 0.5, 0.5, SCREEN),
+                         Geometry(100, 100, 651, 401))
+        self.assertEqual(hit_region(1, 1, 650, 400), 'lt')
+        self.assertEqual(hit_region(300, 200, 650, 400), '')
 
     def test_screen_reconciliation(self):
-        """Restore offscreen and oversized windows, including small monitors."""
-        self.assertEqual(reconcile(None,[SCREEN]),Geometry(635,340,50))
-        small=Screen(-100,-100,130,80,True)
-        self.assertEqual(reconcile(Geometry(999,999,500),[small]),Geometry(-100,-100,10))
-        moved=visible_move(Geometry(5000,5000,50),[SCREEN])
-        self.assertLessEqual(moved.x,1888)
-        self.assertLessEqual(moved.y,1048)
+        """Restore arbitrary shapes and fit removed or unusually small screens."""
+        self.assertEqual(reconcile(None, [SCREEN]), Geometry(635, 340, 650, 400))
+        small = Screen(-100, -100, 130, 80, True)
+        self.assertEqual(reconcile(Geometry(999, 999, 500, 900), [small]),
+                         Geometry(-100, -100, 130, 80))
+        tall = Geometry(100, 100, 301, 701)
+        self.assertEqual(reconcile(tall, [SCREEN]), tall)
+        moved = visible_move(Geometry(5000, 5000, 650, 400), [SCREEN])
+        self.assertLessEqual(moved.x, 1888)
+        self.assertLessEqual(moved.y, 1048)
 
 
 class ControllerTests(unittest.TestCase):
@@ -77,16 +86,36 @@ class ControllerTests(unittest.TestCase):
 
     def test_valid_startup_preserved_and_invalid_repaired(self):
         """Only missing or unusable records are replaced at startup."""
-        for data in ('{"version":1,"x":-9999,"y":0,"scale":50}', '{broken'):
+        records = (
+            ('{"version":2,"x":-9999,"y":0,"width":301,"height":701}', True),
+            ('{"version":1,"x":0,"y":0,"scale":50}', False),
+            ('{broken', False),
+        )
+        for data, valid in records:
             self.path.write_text(data)
-            other=ClockController(APP,lambda:self.time,self.path)
-            if data.startswith('{"'):
-                self.assertEqual(self.path.read_text(),data)
+            other = ClockController(APP, lambda: self.time, self.path)
+            if valid:
+                self.assertEqual(self.path.read_text(), data)
+                self.assertEqual(other.window.record().width, 301)
             else:
-                self.assertIsNotNone(load(self.path).geometry)
+                import json
+                self.assertEqual(json.loads(self.path.read_text())['version'], 2)
+                self.assertEqual(load(self.path).geometry, other.window.record())
             other.window.finish_close()
             APP.removeEventFilter(other)
             other.deleteLater()
+
+    def test_arbitrary_shape_survives_shutdown_and_restart(self):
+        """Persist both dimensions and restore an unconstrained aspect ratio."""
+        from fibonacci_clock.window import screen_snapshots
+        expected = reconcile(Geometry(10, 20, 303, 607), screen_snapshots())
+        self.controller.window.apply_geometry(expected)
+        self.controller.shutdown()
+        other = ClockController(APP, lambda: self.time, self.path)
+        self.assertEqual(other.window.record(), expected)
+        other.window.finish_close()
+        APP.removeEventFilter(other)
+        other.deleteLater()
 
     def test_write_failure_retry_and_fatal(self):
         """Failed initial saves are retried; fatal shutdown does not save."""
@@ -135,15 +164,16 @@ class ControllerTests(unittest.TestCase):
         QTest.qWait(20)
         image=window.grab().toImage()
         dpr=image.devicePixelRatio()
-        scale=window.width()/13
-        for (x,y,size),colour in zip(TILES,pattern):
-            pixel=image.pixelColor(int((x+size/2)*scale*dpr),int((y+size/2)*scale*dpr))
+        for (x,y,w,h),colour in zip(TILES,pattern):
+            pixel=image.pixelColor(int((x+w/2)*window.width()*dpr),
+                                   int((y+h/2)*window.height()*dpr))
             self.assertEqual(pixel,QColor(PALETTE[colour]))
         original=window.record()
         corner=QPoint(window.width()-2,window.height()-2)
         QTest.mousePress(window,Qt.MouseButton.LeftButton,pos=corner)
         QTest.mouseMove(window,corner+QPoint(65,40))
         QTest.mouseRelease(window,Qt.MouseButton.LeftButton,pos=corner+QPoint(65,40))
-        self.assertEqual(window.record().scale,original.scale+5)
+        self.assertEqual(window.record().width,original.width+65)
+        self.assertEqual(window.record().height,original.height+40)
         self.assertEqual(window.record().x,original.x)
         self.assertIsNone(window._drag)
