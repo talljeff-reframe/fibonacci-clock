@@ -28,7 +28,7 @@ This document defines the application, its module contracts, and its acceptance 
 
 The application is a readable desktop clock with Fibonacci hours and minutes and optional binary seconds. Its content consists of coloured tiles, with user interaction available for moving, resizing, and quitting. The terms MUST and MUST NOT identify requirements; descriptive explanations provide rationale.
 
-V1 targets macOS 14 or later, with Apple Silicon as the acceptance platform. It runs from a repository checkout and virtual environment. Windows and Linux support, application bundles, installers, login startup, alarms, AM/PM indicators, timezone selectors, themes, tile labels, legends, and animations are outside v1 scope. The application has no network dependency at runtime.
+V1 targets macOS 14 or later, with Apple Silicon as the acceptance platform. It runs from a repository checkout and virtual environment or a self-contained personal-use macOS application bundle. Windows and Linux support, public installers, login startup, alarms, AM/PM indicators, timezone selectors, themes, tile labels, legends, and animations are outside v1 scope. The application has no network dependency at runtime.
 
 The reference photograph illustrates tile placement and time decoding. Section 4 owns the proportional digital layout and palette.
 
@@ -359,6 +359,16 @@ Declare `fibonacci-clock = "fibonacci_clock.__main__:main"` in the `[project.scr
 
 Testing uses the Python standard library's `unittest`; Qt interaction tests can use `PySide6.QtTest`. Runtime execution requires a graphical macOS login session. Pure encoding tests run independently of a display server. The packaging, shared launcher, clock modules, and application test suite are implemented.
 
+### 7.1 Personal macOS bundle
+
+The build command `.venv/bin/python scripts/build_macos.py` MUST produce an Apple Silicon `Fibonacci Clock.app` and compressed `Fibonacci-Clock-<version>-arm64.dmg` beneath `dist/`. Provision build dependencies through `pip install -e '.[build]'`; `pyproject.toml` pins PyInstaller. The build reads the project version from that file, generates the reference-colour tile icon, bundles Python and the required Qt shared libraries/plugins, and applies local ad-hoc signing. Bundle identifier is `io.github.talljeff-reframe.fibonacci-clock`. The DMG contains the application and an Applications shortcut. Build intermediates reside beneath `build/macos/`; rebuilding replaces generated outputs only.
+
+The bundled launcher imports the shared `main()` entry point. It MUST run independently of the checkout, virtual environment, and launch working directory. Metadata declares macOS 14 as the intended minimum; actual older-OS compatibility requires separate validation. Installation consists of copying the app to Applications; upgrades replace the closed application. Preferences retain §6's location and are shared with source launches. Removal of the application leaves preferences intact.
+
+For bundled launches, diagnostics MUST be written to `~/.fibonacci-clock/app.log`, rotating at 262,144 bytes with two backup files. Failure to create the log is nonfatal. Fatal failures after Qt application creation additionally show a critical error dialog and exit with status 1 through §5. Source launches retain terminal diagnostics. The diagnostics module owns logging and dialog presentation; controller and launcher own shutdown.
+
+Include project and upstream licence texts and attribution records in Resources. This build targets personal use: Developer ID signing, notarization, Intel builds, and public-distribution licence compliance are separate release work.
+
 ## 8. Acceptance and validation
 
 Each automated test case MUST complete within five seconds on the acceptance machine under an idle workload. Use injected time and bounded event-loop waits rather than waiting for natural minute boundaries. Share immutable exhaustive-enumeration fixtures and partition coverage into independently meaningful cases as needed to meet this limit. Preserve the full coverage requirements below; the limit is per case, not for the entire suite.
@@ -398,6 +408,8 @@ Seconds tests MUST verify all 60 binary values and both bit orders, complete pix
 
 Digital-overlay tests MUST cover leading zeros, hour/minute rollovers, all combinations of binary layouts and clock modes, coherent publication, and second-only repainting with the binary strip hidden. Verify toggle indication, immediate persistence, restored state, absent-field defaults, invalid-field recovery, and retry after save failure. At minimum, default, wide, tall, square, and odd window dimensions and device-pixel ratios 1, 1.5, and 2, verify contained placement, white text on opaque black, stable width, scaling, and clearance from the binary strip. Inspect representative rendered previews and exercise the native menu action.
 
+Packaging checks MUST verify shared entry-point behavior, bounded logging, unwritable-log recovery, and bundled fatal dialogs. Build and inspect the signed app, architecture, runtime dependencies, metadata, licence resources, and DMG. Copy the app from the mounted DMG to a temporary location and launch outside the development environment using isolated preferences. Record evidence and distinguish macOS deployment-target metadata from tested OS compatibility.
+
 ### 8.3 macOS acceptance
 
 Before marking the implementation complete, record the macOS version, Python version, PySide6 version, architecture, and tested display scales. Manually verify:
@@ -411,6 +423,8 @@ Before marking the implementation complete, record the macOS version, Python ver
 
 Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, proportional tile rendering, independent corner resizing, arbitrary-aspect-ratio restoration, controller transitions, mode (including Pretty) and seconds-submenu mouse selection, immediate preference updates, binary seconds rollover, single-shot timer delivery, digital-toggle mouse selection, digital timer-to-paint delivery, and persistence coordination. Whole-canvas automated rendering checks cover default, wide, tall, square, and odd-sized canvases at device-pixel ratios 1, 1.5, and 2, including both seconds-strip layouts and all 60 second values at scale 1. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
 
+The personal arm64 bundle was built and ad-hoc-signature verified on the development Mac. The 29.5 MiB DMG mounted successfully; its copied app launched through macOS from a temporary location with a clean environment and isolated settings. Easy Reading, Random, and Pretty restored preferences, with digital time enabled and binary layouts none/bottom/right respectively, and SIGINT completed orderly saves. Inspection of 58 native runtime binaries found no Homebrew or checkout dependency paths. The app occupies approximately 70 MiB. Bundled diagnostics have automated log and dialog-dispatch coverage; full manual interaction with the packaged UI and older-macOS validation remain outstanding.
+
 ## Appendix A: Implementation mapping
 
 | Location | Responsibility |
@@ -421,6 +435,8 @@ Offscreen Qt tests supplement native macOS validation. On the development Apple 
 | `src/fibonacci_clock/controller.py` | §5 TimeSample provider, boundary timer, coherent display publication, preference switching, restoration and shutdown coordination |
 | `src/fibonacci_clock/settings.py` | §6 application-settings validation, loading, directory creation, atomic saving |
 | `src/fibonacci_clock/__main__.py` | §7 argument parsing and application assembly |
+| `src/fibonacci_clock/diagnostics.py` | §7.1 bundled log rotation and fatal dialogs |
+| `scripts/` | §7.1 build entry, app/DMG assembly, icon generation and upstream licence resources |
 | `src/fibonacci_clock/__init__.py` | Package marker; no GUI startup or time sampling on import |
 | `tests/` | Independent model oracle, controller/settings/launch tests, Qt tests |
 | `pyproject.toml`, `README.md`, `.gitignore` | Packaging, operational instructions, generated-file exclusions |

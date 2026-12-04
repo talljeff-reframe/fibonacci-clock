@@ -153,6 +153,8 @@ class ClockController(QObject):
         self.timer.stop()
         if self.window:
             self.window.finish_close()
+        from .diagnostics import show_fatal
+        show_fatal(error)
         self.app.exit(1)
 
     def eventFilter(self, watched, event):

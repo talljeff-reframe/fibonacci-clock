@@ -68,3 +68,36 @@ Tests use Python's standard-library `unittest` and PySide6's bundled Qt test too
 - [docs/spec-fibonacci-clock.md](docs/spec-fibonacci-clock.md) is the source of truth for application requirements.
 - [docs/s-l1600-1.webp](docs/s-l1600-1.webp) is the physical-clock reference image.
 - `.venv/` and generated build files are local artifacts and belong outside version control.
+
+## Build a macOS application
+
+On an Apple Silicon Mac, using the project's Python 3.13 environment:
+
+```sh
+.venv/bin/python -m pip install -e '.[build]'
+.venv/bin/python scripts/build_macos.py
+```
+
+The build uses PyInstaller and the macOS `iconutil`, `codesign`, `ditto`, and
+`hdiutil` tools. It produces `dist/Fibonacci Clock.app` and a versioned
+`dist/Fibonacci-Clock-0.1.0-arm64.dmg`. Build intermediates are generated under
+`build/macos/`. Rebuilding replaces these generated outputs.
+
+Open the DMG and drag **Fibonacci Clock** to **Applications**, then eject the disk
+image and open the installed app. Python and Qt are included; the checkout and
+virtual environment are not needed on the destination Mac. To upgrade, quit the
+clock and replace its application bundle. To uninstall, remove the application;
+preferences remain in `~/.fibonacci-clock/` unless you remove that directory too.
+The installed and source-launched clocks share these preferences.
+
+This is an Apple Silicon, locally ad-hoc-signed personal build, not a Developer
+ID-signed or notarized public release. The intended minimum is macOS 14; only the
+development Mac has been validated. Bundled launch errors appear in a dialog;
+diagnostics are retained in `~/.fibonacci-clock/app.log` with bounded rotation.
+Upstream licence texts and notices are included inside the app's Resources.
+Public distribution needs a separate signing, notarization, and licence-compliance
+review, including delivery of corresponding library sources.
+
+To repeat the native bundle smoke checks after building, run
+`.venv/bin/python scripts/verify_macos.py` from a graphical macOS session.
+This briefly opens test windows from a temporary copy and leaves your settings intact.

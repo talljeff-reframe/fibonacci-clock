@@ -1,0 +1,4 @@
+Fibonacci Clock bundles Python, PySide6, Shiboken6 and Qt Core/Gui/Widgets.
+Qt and PySide6 are used under LGPLv3. Applicable licence texts and upstream attribution records are included.
+Sources: https://github.com/qt/qtbase/tree/v6.12.1 and https://github.com/pyside/pyside-setup/tree/v6.12.1
+This build is for personal use. Public distribution requires corresponding-source delivery and replacement/relinking compliance review.

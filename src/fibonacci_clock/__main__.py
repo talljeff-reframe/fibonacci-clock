@@ -7,6 +7,8 @@ import sys
 
 def main() -> int:
     """Validate arguments, initialize Qt, and run the clock lifecycle."""
+    from . import diagnostics
+    diagnostics.configure()
     parser = argparse.ArgumentParser(prog='fibonacci-clock', description='Display a Fibonacci clock on the desktop.')
     parser.parse_args()
     from PySide6.QtWidgets import QApplication
@@ -25,6 +27,7 @@ def main() -> int:
             controller.fatal(error)
         else:
             print(f'Fibonacci Clock failed: {error}', file=sys.stderr)
+            diagnostics.show_fatal(error)
             app.exit(1)
 
     try:
@@ -38,6 +41,7 @@ def main() -> int:
             controller.fatal(error)
         else:
             print(f'Fibonacci Clock failed: {error}', file=sys.stderr)
+            diagnostics.show_fatal(error)
         return 1
     finally:
         sys.excepthook = old_hook
