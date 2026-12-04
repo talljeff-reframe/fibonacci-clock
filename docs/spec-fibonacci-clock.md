@@ -8,7 +8,7 @@ Target: v1, macOS desktop application
 
 Fibonacci Clock displays local time through six coloured squares whose side lengths are 1, 1, 2, 3, 5, and 8 units. Colours encode hours and individual minutes. The application presents a borderless, resizable window with the arrangement of the reference physical clock. At each minute transition it selects a representation using the readability preferences in §3.3, then minimizes tile-colour changes among equally readable patterns.
 
-This document defines the application to be implemented, its module contracts, and its acceptance criteria. It is intended for implementers and reviewers. The repository currently contains no application implementation; commands and interfaces below describe the implementation deliverable.
+This document defines the application, its module contracts, and its acceptance criteria for implementers and reviewers. The repository contains Python packaging, an installed development environment, and a command-line launcher scaffold. The clock model, GUI, controller, persistence, and application tests remain to be implemented.
 
 ## Contents
 
@@ -39,9 +39,9 @@ The application uses one Qt GUI thread. Its bounded encoding computation, timer 
 | Owner / section | Reader question | Requirements owned here | References |
 | --- | --- | --- | --- |
 | Encoding / §3 | Which patterns represent a time, and which one wins? | Tile identities, arithmetic, model interfaces, candidate generation, selection | Layout in §4 |
-| Presentation / §4 | What appears and how is the window manipulated? | Coordinates, palette, painting, dimensions, input | Pattern from §3; restored geometry from §6 |
-| Controller / §5 | When does the displayed time change? | Time source, startup, sampling, transitions, shutdown, fatal errors | Selection in §3; saving in §6 |
-| Settings / §6 | What survives a launch? | Storage schema, validation, recovery, write failures | Geometry constraints in §4 |
+| Presentation / §4 | What appears and how is the window manipulated? | Coordinates, palette, painting, dimensions, input, screen-aware geometry reconciliation | Pattern from §3; geometry record from §6 |
+| Controller / §5 | When does the displayed time change? | Time source, startup, sampling, transitions, shutdown, fatal errors, restoration coordination | Selection in §3; geometry policy in §4; storage in §6 |
+| Settings / §6 | What survives a launch? | Storage schema, record validation, file creation/replacement, write failures | Geometry supplied by §4 through the controller |
 | Launcher / §7 | How is the application installed and run? | Interpreter/dependencies, command and exit contract | Lifecycle in §5 |
 | Validation / §8 | What evidence establishes conformance? | Test scenarios and acceptance evidence | Authoritative behaviour in §§3–7 |
 
@@ -171,9 +171,23 @@ The outer eight logical pixels are invisible resize hit regions. Corners take pr
 
 For moving, use Qt's `startSystemMove()` when supported, with explicit mouse-delta movement as the fallback. A fallback move MUST retain the initial pointer offset and keep at least a 32 × 32 logical-pixel portion visible on a connected screen.
 
-Resizing MUST be implemented with pointer capture and explicit geometry updates to enforce the scale constraint. Compute tentative width and height from the original geometry and the current pointer delta, keeping the opposite edge or corner anchored. For a horizontal edge use tentative width / 13; for a vertical edge use tentative height / 8. For a corner, use whichever dimension has the larger absolute change in scale from the original, preferring width on a tie. Round the resulting scale to the nearest integer (halves upward), then clamp to the limits in §4.1. Edge resizing keeps the perpendicular centre fixed, rounded to a logical pixel. Release the capture when the drag ends or the window loses interaction capture.
+Resizing MUST use pointer capture and explicit geometry updates. Let s0 be the scale at drag start, and let dx and dy be pointer displacement from that start in global logical pixels. Define outward displacement u as dx for a right edge or −dx for a left edge, and v as dy for a bottom edge or −dy for a top edge. Compute the tentative scale as follows:
+
+- Left or right edge: `s0 + u / 13`.
+- Top or bottom edge: `s0 + v / 8`.
+- Corner: `s0 + (13u + 8v) / 233`, projecting pointer displacement onto the aspect-ratio diagonal, where `233 = 13² + 8²`.
+
+Round the tentative scale using `floor(scale + 0.5)`, then clamp it to §4.1 limits. Keep the original opposite corner anchored for corner resizing. For edge resizing, keep the opposite edge's midpoint anchored, rounding its resulting top-left coordinates using the same rounding rule. Always derive geometry from the drag-start state to avoid accumulated rounding error. Release pointer capture when the drag ends or the window loses interaction capture.
 
 The screen containing the greatest area of the window at drag start supplies the resize limit; ties use the screen containing its centre, then the primary screen. Fullscreen and maximize controls are outside the application's v1 interface.
+
+### 4.3 Geometry ownership and reconciliation
+
+`window.py` owns size limits, screen selection, and geometry reconciliation. Implement these calculations as pure functions accepting plain geometry values and screen available-rectangle snapshots, including primary-screen identity. Qt screen discovery and geometry application belong to the window integration layer. `settings.py` performs file operations and record validation; it consumes no Qt screen objects and duplicates none of these calculations. The controller coordinates loading, reconciliation, window initialization, and saving.
+
+With no usable geometry record, centre the default-sized window in the primary screen's available rectangle, applying §4.1 limits. With a usable record, choose the screen with the largest intersection with the saved rectangle, using the primary screen for ties or no intersection. Clamp the scale to that screen's limits, then clamp x and y so the complete window fits its available rectangle. Round centred coordinates using `floor(coordinate + 0.5)`.
+
+Apply the same reconciliation to the live geometry when the desktop's screen arrangement or available geometry changes. End any active drag before applying the reconciled geometry, so its original anchor cannot restore an obsolete screen position. Reconciliation returns geometry values; it performs no persistence itself.
 
 ## 5. Timekeeping and lifecycle
 
@@ -189,17 +203,17 @@ After sleep, a timer delay, a clock adjustment, or a timezone change, the next s
 
 ### 5.2 Startup, display publication, and shutdown
 
-Startup proceeds in this order: validate launch arguments; create the Qt application; load and reconcile geometry; sample local time; build the candidate index and select the startup pattern; initialize the window with that pattern; show the window; start sampling.
+Startup proceeds in this order: validate launch arguments; create the Qt application; load the geometry record through settings; reconcile the record or defaults through §4.3; build the candidate index; sample local time and select the startup pattern; initialize the window with that pattern and geometry; perform the startup persistence required by §6; show the window; start sampling. Building the index before sampling avoids using a time captured before initialization work.
 
 The controller owns the displayed `ClockTime` and `Pattern`. For each change it MUST compute the complete replacement pattern before installing both values together on the GUI thread and requesting a repaint. A paint event reads one complete pattern, preventing a mixture of old and new tile colours.
 
 Quit MUST stop the timer, end any active drag, attempt the geometry save in §6, close the window, and exit successfully. An ordinary window-close event follows this same path. Terminal interruption through Ctrl-C MUST request orderly shutdown; integrate SIGINT handling with periodic Python timer execution. Forced process termination carries no save guarantee.
 
-Malformed settings and failed saves follow §6 recovery rules. An encoding invariant failure or an unexpected exception in application-owned startup, timer, or paint processing MUST report a concise diagnostic on standard error and terminate with exit status 1; an invalid or stale clock MUST NOT remain displayed as if healthy. Application-owned Qt callback boundaries must route exceptions to this fatal-error path. Fatal shutdown preserves no new settings.
+Malformed settings and failed saves follow §6 recovery rules. An encoding invariant failure or an unexpected exception in application-owned startup, timer, or paint processing MUST report a concise diagnostic on standard error and terminate with exit status 1; an invalid or stale clock MUST NOT remain displayed as if healthy. Application-owned Qt callback boundaries must route exceptions to this fatal-error path. Fatal shutdown performs no additional settings writes; any completed startup save remains intact.
 
 ## 6. Geometry persistence
 
-The settings module owns `~/Library/Application Support/Fibonacci Clock/geometry.json`. Only geometry is persisted; colour history and time are process-local.
+The settings module owns `~/.fibonacci-clock/geometry.json`, resolving `~` to the user's home directory. Only geometry is persisted; colour history and time are process-local. This is the sole settings location; no migration from other paths is required.
 
 The UTF-8 JSON object has this shape:
 
@@ -207,13 +221,13 @@ The UTF-8 JSON object has this shape:
 {"version": 1, "x": 100, "y": 100, "scale": 50}
 ```
 
-Coordinates identify the top-left corner in Qt's global logical coordinate space. Each value MUST be an integer excluding booleans; version MUST equal 1 and scale MUST be positive. Ignore additional keys. Missing required fields, incorrect types, invalid JSON, or another version make the entire record unusable.
+Coordinates identify the top-left corner in Qt's global logical coordinate space. The top-level JSON value MUST be an object. Each required value MUST be an integer excluding booleans; version MUST equal 1 and scale MUST be positive. Ignore additional keys. Invalid UTF-8, invalid JSON, a non-object value, missing required fields, incorrect types, or another version make the entire record unusable. Offscreen coordinates and oversized positive scales are structurally valid and are reconciled by §4.3.
 
-With no usable record, centre the default-sized window in the primary screen's available rectangle, applying §4.1 limits. With a usable record, choose the screen with the largest intersection with the saved rectangle, using the primary screen for ties or no intersection. Clamp the scale to that screen's limits, then clamp x and y so the complete window fits its available rectangle. Apply the same reconciliation if the desktop's screen arrangement or available geometry changes during execution.
+Loading MUST report a valid record, a missing file, or an unusable file to the controller. A missing file is a normal first launch. Read errors and unusable records MUST issue one concise warning on standard error and return no record; the controller then obtains default geometry from §4.3. These conditions are nonfatal.
 
-A missing file is a normal first launch. Other read errors and invalid records MUST issue one concise warning on standard error and use defaults. They are nonfatal.
+When the file is missing or unusable, startup MUST automatically create `~/.fibonacci-clock/` if needed and write the reconciled default geometry after successful window initialization. An unusable file is replaced in full, rather than partially merged. A valid existing file is retained at startup. On orderly shutdown, save the live geometry after reconciliation through §4.3.
 
-Save the reconciled geometry on orderly shutdown. Create the parent directory when needed and write through a temporary file in that directory followed by atomic replacement. A write failure MUST warn on standard error, preserve any previously saved file, clean up the temporary file where possible, and allow exit status 0. Multiple independently launched instances are permitted; the last successful save wins.
+All writes MUST use a temporary file in the settings directory followed by atomic replacement. A directory-creation or write failure MUST warn on standard error, preserve any existing file, clean up the temporary file where possible, and allow normal application operation or successful orderly exit. A failed startup write is retried through the ordinary shutdown save. Multiple independently launched instances are permitted; the last successful save wins.
 
 ## 7. Environment and launch contract
 
@@ -223,18 +237,21 @@ The implementation MUST provide these repository-root commands:
 
 ```sh
 python3.13 -m venv .venv
-.venv/bin/python -m pip install -e .
-.venv/bin/python -m fibonacci_clock
-.venv/bin/python -m unittest discover -s tests
+source .venv/bin/activate
+python -m pip install -e .
+fibonacci-clock
+python -m unittest discover -s tests
 ```
 
-The named interpreter is a prerequisite. The default `python3` observed while drafting was 3.9.6, which does not satisfy this baseline. Installation instructions MUST call out the prerequisite rather than silently use the system interpreter. Add `.venv/`, Python bytecode, build output, and packaging metadata to `.gitignore` when implementing the application.
+The named interpreter is a prerequisite. Installation instructions MUST call out Python 3.13 explicitly. The repository's `.gitignore` excludes `.venv/`, Python bytecode, build output, and packaging metadata.
 
-`python -m fibonacci_clock` accepts no application configuration arguments. `--help` prints usage and exits 0 without opening a window. Unknown arguments print an error and usage on standard error and exit 2. Successful help, ordinary quit, and Ctrl-C exit 0; runtime fatal errors use §5.2. Missing dependencies are installation errors, resolved through the setup command above.
+Declare `fibonacci-clock = "fibonacci_clock.__main__:main"` in the `[project.scripts]` table of `pyproject.toml`. The `fibonacci-clock` command and `python -m fibonacci_clock` MUST invoke the same launcher and accept no application configuration arguments. `--help` prints usage and exits 0 without opening a window. Unknown arguments print an error and usage on standard error and exit 2. Successful help, ordinary quit, and Ctrl-C exit 0; runtime fatal errors use §5.2. Missing dependencies are installation errors, resolved through the setup command above.
 
-Testing uses the Python standard library's `unittest`; Qt interaction tests can use `PySide6.QtTest`. Runtime execution requires a graphical macOS login session. Pure encoding tests run independently of a display server. Packaging and tests belong to the later implementation task, not the specification-writing change.
+Testing uses the Python standard library's `unittest`; Qt interaction tests can use `PySide6.QtTest`. Runtime execution requires a graphical macOS login session. Pure encoding tests run independently of a display server. The packaging and shared launcher scaffold are established; the application test suite accompanies implementation of the clock modules.
 
 ## 8. Acceptance and validation
+
+Each automated test case MUST complete within five seconds on the acceptance machine under an idle workload. Use injected time and bounded event-loop waits rather than waiting for natural minute boundaries. Share immutable exhaustive-enumeration fixtures and partition coverage into independently meaningful cases as needed to meet this limit. Preserve the full coverage requirements below; the limit is per case, not for the entire suite.
 
 ### 8.1 Encoding evidence
 
@@ -249,11 +266,15 @@ The implementation's automated tests MUST:
 - Verify startup selection, retention of an equally readable valid previous pattern, replacement of a less readable valid previous pattern, and equal change cost for unit and eight-valued tiles. Assert the 11:24 startup example in §3.4 and the necessity of purple for exactly 13 of the 720 times; 12:59 is one such time.
 - Check invalid model inputs and demonstrate that decoding out-of-range totals returns raw values without normalization.
 
-### 8.2 Controller and settings tests
+### 8.2 Controller, geometry, and settings tests
 
 Controller tests MUST inject a controllable time provider and drive sample callbacks without real sleeping. Cover launch mid-minute, repeated samples, 11:59 to 12:00, 12:59 to 1:00, midnight, noon, backward changes, skipped minutes, timezone changes, and a resumed clock. Verify that only changed display times invoke selection, that selection receives the previous displayed pattern, and that each publication replaces all six colours together.
 
-Settings tests MUST use temporary directories and synthetic screen rectangles. Cover absent and corrupt files, invalid types and versions, negative screen coordinates, removed displays, oversized windows, available-screen geometry smaller than the nominal minimum, read/write failures, atomic replacement, and nonfatal shutdown after a save failure.
+Geometry tests MUST exercise the pure §4 functions with synthetic screen snapshots. Cover all resize edges and corners, anchored geometry, rounding and clamping, negative screen coordinates, removed displays, oversized windows, and available-screen geometry smaller than the nominal minimum. Include the bottom-right drags `(65, −39)` and `(65, −41)` from the default size: both produce scale 52 (676 × 416), verifying that opposing-axis movement avoids a discontinuous growth-to-shrink switch.
+
+Settings tests MUST use temporary home directories and cover automatic directory/file creation, invalid UTF-8 and JSON, non-object records, invalid fields and versions, read/write failures, atomic replacement, and nonfatal shutdown after a save failure. Controller integration tests MUST verify that missing or unusable files are written with reconciled defaults at startup, valid files are retained at startup, and shutdown writes the reconciled live geometry. Verify a failed startup write is retried at orderly shutdown. Tests MUST leave the user's actual settings untouched.
+
+A GUI timing test MUST inject a time provider positioned just before a minute transition and advance it across that transition while the real 250-millisecond Qt timer and paint event delivery operate. Measure elapsed monotonic time from the injected transition to completion of the first paint containing the replacement pattern. Assert the §5.1 tolerance and fail the event-loop wait after one second. Repeat representative timer phases as separate cases. This checks timer-to-paint integration without waiting for a natural minute boundary; it is not a hard real-time guarantee under OS suspension.
 
 Launch tests MUST cover help, unknown arguments, normal quit, Ctrl-C, and injected fatal callback errors with their required exit statuses.
 
@@ -263,7 +284,7 @@ Before marking the implementation complete, record the macOS version, Python ver
 
 - The default display and reference pattern have the specified arrangement, colours, and no permanent controls.
 - Every edge and corner resizes while preserving proportions; primary dragging moves; resize cursors, context-menu Quit, Command-Q, and OS quit work.
-- One hundred consecutive observed minute boundaries meet the §5.1 tolerance on an awake, idle system; colours remain stable between boundaries.
+- Run the short instrumented GUI timing cases in the native session and confirm that unchanged sampled minutes keep their colours. Use test-injected time to exercise transitions without waiting for natural minute boundaries.
 - Sleep/resume and system time or timezone changes recover through the sample loop without replaying skipped minutes.
 - Retina rendering and movement between available display scales leave no cracks or stale pixels. Record a coverage limitation if a second display scale is unavailable.
 - Size and position survive relaunch, and disconnecting a monitor leaves the clock reachable.
@@ -275,9 +296,9 @@ Offscreen Qt tests can supplement painting and event checks, but macOS window in
 | Location | Responsibility |
 | --- | --- |
 | `src/fibonacci_clock/encoding.py` | §3 types, arithmetic, candidate index, selection |
-| `src/fibonacci_clock/window.py` | §4 painting, hit testing, movement, resizing, quit requests |
-| `src/fibonacci_clock/controller.py` | §5 time provider, timer, pattern publication, shutdown coordination |
-| `src/fibonacci_clock/settings.py` | §6 record loading, geometry reconciliation, atomic saving |
+| `src/fibonacci_clock/window.py` | §4 painting, interaction, Qt screen integration, pure geometry policy and reconciliation |
+| `src/fibonacci_clock/controller.py` | §5 time provider, timer, pattern publication, restoration and shutdown coordination |
+| `src/fibonacci_clock/settings.py` | §6 record validation, loading, directory creation, atomic saving |
 | `src/fibonacci_clock/__main__.py` | §7 argument parsing and application assembly |
 | `src/fibonacci_clock/__init__.py` | Package marker; no GUI startup or time sampling on import |
 | `tests/` | Independent model oracle, controller/settings/launch tests, Qt tests |
