@@ -39,7 +39,7 @@ Use `python3.13` to create the environment; the system's default `python3` may b
 
 ## Using the clock
 
-Right-click the clock and open **Clock Mode** to select **Easy Reading** or **Random**. Use **Show Seconds** to choose **None**, **Right Edge**, or **Bottom Edge**. Toggle **Show Digital Time** for a digital overlay, independently of binary seconds. Checked items show your selections, which are remembered between launches. Use **Quit** in the same menu or press Command-Q to exit.
+Right-click the clock and open **Clock Mode** to select **Easy Reading**, **Random**, or **Pretty**. Use **Show Seconds** to choose **None**, **Right Edge**, or **Bottom Edge**. Toggle **Show Digital Time** for a digital overlay, independently of binary seconds. Checked items show your selections, which are remembered between launches. Use **Quit** in the same menu or press Command-Q to exit.
 
 ## Environment verification
 

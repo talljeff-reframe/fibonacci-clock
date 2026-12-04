@@ -177,3 +177,40 @@ class ModeIntegrationTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(settings.load(self.path).settings.mode, 'test_mode')
             self.assertTrue(c.window.mode_actions['test_mode'].isChecked())
+
+    def test_pretty_menu_persistence_and_seconds(self):
+        """Pretty uses the native menu, restores, and selects only on minute changes."""
+        c = self.controller
+        self.assertEqual(list(c.window.mode_actions), ['easy_reading', 'random', 'pretty'])
+        c.window.show()
+        submenu = c.window.context_menu.actions()[0].menu()
+        submenu.popup(c.window.pos())
+        QTest.qWait(20)
+        action = c.window.mode_actions['pretty']
+        QTest.mouseClick(submenu, Qt.MouseButton.LeftButton,
+                         pos=submenu.actionGeometry(action).center())
+        self.assertEqual(c.mode, 'pretty')
+        self.assertTrue(action.isChecked())
+        self.assertEqual(sum(a.isChecked() for a in c.window.mode_actions.values()), 1)
+        self.assertEqual(settings.load(self.path).settings.mode, 'pretty')
+        self.assertEqual(decode(c.pattern), (11, 24))
+        restored = self.create_controller()
+        self.assertEqual(restored.mode, 'pretty')
+        self.assertTrue(restored.window.mode_actions['pretty'].isChecked())
+        c.change_seconds_display('right')
+        c.change_digital_time(True)
+        original = c.pattern
+        self.rng.choices.clear()
+        c.time_provider = lambda: TimeSample(self.time, 37, 750)
+        c.sample()
+        c.change_mode('pretty')
+        c._activation(Qt.ApplicationState.ApplicationActive)
+        c.window.resize(401, 601)
+        c.window.repaint()
+        self.assertEqual(self.rng.choices, [])
+        self.assertIs(c.pattern, original)
+        self.assertEqual(c.window.second, 37)
+        self.time = ClockTime(11, 25)
+        c.sample()
+        self.assertEqual(len(self.rng.choices), 1)
+        self.assertEqual(decode(c.pattern), (11, 25))
