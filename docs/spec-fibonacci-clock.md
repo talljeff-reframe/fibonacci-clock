@@ -1,0 +1,276 @@
+# Fibonacci Clock Application Specification
+
+Status: Draft implementation contract  
+Date: 2026-12-04  
+Target: v1, macOS desktop application
+
+## Abstract
+
+Fibonacci Clock displays local time through six coloured squares whose side lengths are 1, 1, 2, 3, 5, and 8 units. Colours encode hours and individual minutes. The application presents a borderless, resizable window with the arrangement of the reference physical clock. At each minute transition it selects a valid representation that changes the fewest tile colours.
+
+This document defines the application to be implemented, its module contracts, and its acceptance criteria. It is intended for implementers and reviewers. The repository currently contains no application implementation; commands and interfaces below describe the implementation deliverable.
+
+## Contents
+
+1. [Purpose and scope](#1-purpose-and-scope)
+2. [Architecture and ownership](#2-architecture-and-ownership)
+3. [Clock model and encoding](#3-clock-model-and-encoding)
+4. [Presentation and window interaction](#4-presentation-and-window-interaction)
+5. [Timekeeping and lifecycle](#5-timekeeping-and-lifecycle)
+6. [Geometry persistence](#6-geometry-persistence)
+7. [Environment and launch contract](#7-environment-and-launch-contract)
+8. [Acceptance and validation](#8-acceptance-and-validation)
+
+[Appendix A: Implementation mapping](#appendix-a-implementation-mapping)  
+[Appendix B: References and decision record](#appendix-b-references-and-decision-record)
+
+## 1. Purpose and scope
+
+The application is a readable, minute-resolution desktop clock. Its content consists of coloured tiles, with user interaction available for moving, resizing, and quitting. The terms MUST and MUST NOT identify requirements; descriptive explanations provide rationale.
+
+V1 targets macOS 14 or later, with Apple Silicon as the acceptance platform. It runs from a repository checkout and virtual environment. Windows and Linux support, application bundles, installers, login startup, alarms, seconds, AM/PM indicators, timezone selectors, themes, tile labels, legends, and animations are outside v1 scope. The application has no network dependency at runtime.
+
+The user-supplied photograph establishes tile placement, not an exact colour calibration or a requirement to reproduce its physical casing. Section 4 defines the reproducible digital appearance.
+
+## 2. Architecture and ownership
+
+The application uses one Qt GUI thread. Its bounded encoding computation, timer processing, painting, and settings operations run on that thread; worker threads are unnecessary. The encoding module remains independent of Qt, the operating system, and wall-clock reads.
+
+| Owner / section | Reader question | Requirements owned here | References |
+| --- | --- | --- | --- |
+| Encoding / §3 | Which patterns represent a time, and which one wins? | Tile identities, arithmetic, model interfaces, candidate generation, selection | Layout in §4 |
+| Presentation / §4 | What appears and how is the window manipulated? | Coordinates, palette, painting, dimensions, input | Pattern from §3; restored geometry from §6 |
+| Controller / §5 | When does the displayed time change? | Time source, startup, sampling, transitions, shutdown, fatal errors | Selection in §3; saving in §6 |
+| Settings / §6 | What survives a launch? | Storage schema, validation, recovery, write failures | Geometry constraints in §4 |
+| Launcher / §7 | How is the application installed and run? | Interpreter/dependencies, command and exit contract | Lifecycle in §5 |
+| Validation / §8 | What evidence establishes conformance? | Test scenarios and acceptance evidence | Authoritative behaviour in §§3–7 |
+
+The module interfaces in §3 are repository-owned contracts for the controller and tests, not a separately distributed library API. Other modules expose only the internal calls needed for these responsibilities. The OS supplies local time and desktop geometry; Qt supplies event delivery, drawing, and window integration.
+
+## 3. Clock model and encoding
+
+### 3.1 Tile identities and colour contributions
+
+A tile's value is its side length in layout units, not its area. A pattern assigns exactly one colour to each of six distinct tiles. Both unit tiles retain separate identities even though they have equal arithmetic weight.
+
+The canonical tile order is `one_left`, `one_right`, `two`, `three`, `five`, `eight`, with values `(1, 1, 2, 3, 5, 8)`. All pattern tuples, comparison operations, and model tests use this order.
+
+| Colour | Rank | Hour contribution for value v | Minute contribution for value v |
+| --- | ---: | ---: | ---: |
+| White | 0 | 0 | 0 |
+| Red | 1 | v | 0 |
+| Green | 2 | 0 | 5v |
+| Blue | 3 | v | 5v |
+| Yellow | 4 | 0 | v |
+| Purple | 5 | 0 | −v |
+
+Let R, G, B, Y, and P be the sums of tile values assigned the corresponding colours. Decoding MUST use `hours = R + B` and `minutes = 5 × (G + B) + Y − P`. White is inactive.
+
+An assignment is a valid clock pattern exactly when its decoded hour is an integer from 1 through 12 and its decoded minute is an integer from 0 through 59. Decoding MUST use the arithmetic result directly, without carrying, borrowing, or applying modulo. Yellow and purple contributions are unrestricted beyond these validity conditions; both colours can occur in the same pattern.
+
+### 3.2 Canonical Python module interface
+
+The following block defines the interface shape of `fibonacci_clock.encoding`. Bodies are supplied by the implementation. The enum values are also the comparison ranks.
+
+```python
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import TypeAlias
+
+
+class Colour(IntEnum):
+    WHITE = 0
+    RED = 1
+    GREEN = 2
+    BLUE = 3
+    YELLOW = 4
+    PURPLE = 5
+
+
+Pattern: TypeAlias = tuple[Colour, Colour, Colour, Colour, Colour, Colour]
+
+
+@dataclass(frozen=True)
+class ClockTime:
+    hour: int  # Display hour, from 1 through 12.
+    minute: int  # Display minute, from 0 through 59.
+
+
+def decode(pattern: Pattern) -> tuple[int, int]: ...
+
+
+def candidates(time: ClockTime) -> tuple[Pattern, ...]: ...
+
+
+def select_pattern(
+    time: ClockTime,
+    previous: Pattern | None = None,
+) -> Pattern: ...
+```
+
+Callers construct `ClockTime` and pass it to candidate generation or selection. Construction MUST reject non-integer values, including booleans, with `TypeError`, and integers outside the defined ranges with `ValueError`.
+
+`decode` accepts a tuple of exactly six `Colour` members and returns raw arithmetic totals, including totals outside clock ranges. Pattern inputs to `decode` and `select_pattern` MUST reject a non-tuple or a non-`Colour` member with `TypeError`, and incorrect tuple length with `ValueError`. `previous=None` is accepted only by selection. A well-formed previous pattern need not decode to a valid time; its colours still define the comparison basis.
+
+`candidates` MUST return every valid assignment for its input time exactly once, in lexicographic rank order. It returns an immutable tuple. Candidate and selection functions require a `ClockTime` instance, otherwise raising `TypeError`.
+
+### 3.3 Enumeration and selection
+
+The implementation MUST enumerate the 6⁶ = 46,656 possible assignments once per process, lazily on the first candidate request, and index valid assignments by decoded `ClockTime`. The index is retained for the process lifetime. Every target time MUST have at least one candidate; an empty bucket is an internal invariant failure reported as `RuntimeError`.
+
+For a candidate c and previous pattern p, the change count is the number of indices i for which `c[i] != p[i]`. Every tile has equal cost regardless of its value or area. Selection MUST minimize this count, then choose the lexicographically first candidate among ties. With no previous pattern, selection MUST choose the first candidate directly.
+
+Selection optimizes only the transition from the displayed pattern to the requested time. It does not plan ahead across future minutes. Retaining a valid previous pattern has cost zero and therefore wins. This makes encoding deterministic for a given time and previous pattern while allowing different histories to produce different displays.
+
+### 3.4 Worked example
+
+The reference photograph assigns `(PURPLE, GREEN, WHITE, BLUE, YELLOW, RED)` in canonical order. The red 8 and blue 3 yield hour 11. The green 1 and blue 3 yield 20 minutes, yellow 5 adds 5, and purple 1 subtracts 1. The displayed time is **11:24**. The white 2 contributes zero.
+
+## 4. Presentation and window interaction
+
+### 4.1 Geometry and palette
+
+The layout coordinate origin is the top-left corner, x increases rightwards, and y increases downwards. The canvas measures 13 by 8 units.
+
+| Tile | x | y | Width | Height |
+| --- | ---: | ---: | ---: | ---: |
+| one_left | 3 | 2 | 1 | 1 |
+| one_right | 4 | 2 | 1 | 1 |
+| two | 3 | 0 | 2 | 2 |
+| three | 0 | 0 | 3 | 3 |
+| five | 0 | 3 | 5 | 5 |
+| eight | 5 | 0 | 8 | 8 |
+
+The renderer MUST fill these rectangles with opaque sRGB colours: white `#FFFFFF`, red `#FF0000`, green `#00FF00`, blue `#0000FF`, yellow `#FFFF00`, and purple `#800080`. These are digital palette choices, not colour measurements from the photograph.
+
+The window content MUST contain only these rectangles, with no gaps, separators, padding, casing, text, or animated transitions. Paint using filled rectangles without pen strokes or antialiasing. At high DPI, shared edges MUST use the same rounded device-pixel coordinate, including the outer canvas bounds, so rounding creates neither cracks nor uncovered pixels. Resizing repaints the existing pattern without selecting another one.
+
+Window dimensions use Qt logical pixels. Represent size by an integer scale s: width `13s`, height `8s`. The default scale is 50 (650 × 400); the minimum is 20 (260 × 160). Constrain the maximum scale to the largest integer that fits the chosen screen's available rectangle. If that maximum is smaller than 20, it takes precedence over the normal minimum.
+
+### 4.2 Window controls
+
+Use a frameless ordinary top-level Qt window. The window MUST have no title bar, toolbar, status bar, or permanent controls. It participates in normal macOS focus and stacking and is not always on top. OS-managed Dock, application-menu, and window-shadow behaviour is allowed. Set the application name and window title metadata to `Fibonacci Clock` for OS identification.
+
+The outer eight logical pixels are invisible resize hit regions. Corners take precedence over edges. Hover MUST show the corresponding resize cursor. A primary-button drag elsewhere in the content moves the window; a secondary click opens a context menu containing only `Quit`. Command-Q and the OS quit action invoke the same shutdown path. Escape dismisses the context menu rather than quitting.
+
+For moving, use Qt's `startSystemMove()` when supported, with explicit mouse-delta movement as the fallback. A fallback move MUST retain the initial pointer offset and keep at least a 32 × 32 logical-pixel portion visible on a connected screen.
+
+Resizing MUST be implemented with pointer capture and explicit geometry updates to enforce the scale constraint. Compute tentative width and height from the original geometry and the current pointer delta, keeping the opposite edge or corner anchored. For a horizontal edge use tentative width / 13; for a vertical edge use tentative height / 8. For a corner, use whichever dimension has the larger absolute change in scale from the original, preferring width on a tie. Round the resulting scale to the nearest integer (halves upward), then clamp to the limits in §4.1. Edge resizing keeps the perpendicular centre fixed, rounded to a logical pixel. Release the capture when the drag ends or the window loses interaction capture.
+
+The screen containing the greatest area of the window at drag start supplies the resize limit; ties use the screen containing its centre, then the primary screen. Fullscreen and maximize controls are outside the application's v1 interface.
+
+## 5. Timekeeping and lifecycle
+
+### 5.1 Source of time and update schedule
+
+The source of truth is the OS wall clock converted to local civil time at each sample. The controller MUST convert a local 24-hour hour h using `(h % 12) or 12` and retain the local minute unchanged. Date, seconds, and UTC offset are not encoded in the pattern. Timezone conversion MUST reflect the OS timezone at each sample rather than retain a timezone captured at startup.
+
+The application MUST display the sampled time on launch before showing the clock window. Thereafter, a repeating Qt precise timer samples the wall clock every 250 milliseconds. Only a change in the derived `ClockTime` triggers pattern selection. Polling therefore causes no visible sub-minute changes; exposure and resizing can still repaint unchanged colours.
+
+On an awake, responsive system, a minute transition MUST become visible within 500 milliseconds of the boundary. This is an acceptance tolerance, not a hard real-time guarantee under OS suspension or a blocked event loop. Sampling absolute time prevents accumulated interval drift. On activation, perform an immediate sample in addition to periodic sampling.
+
+After sleep, a timer delay, a clock adjustment, or a timezone change, the next sample MUST select the actual sampled time directly using the displayed pattern as the previous pattern. Skipped minutes are not replayed. A backward clock change follows the same rule. If the derived display time is unchanged, retain the pattern, including after an offset change of twelve hours or a date change.
+
+### 5.2 Startup, display publication, and shutdown
+
+Startup proceeds in this order: validate launch arguments; create the Qt application; load and reconcile geometry; sample local time; build the candidate index and select the startup pattern; initialize the window with that pattern; show the window; start sampling.
+
+The controller owns the displayed `ClockTime` and `Pattern`. For each change it MUST compute the complete replacement pattern before installing both values together on the GUI thread and requesting a repaint. A paint event reads one complete pattern, preventing a mixture of old and new tile colours.
+
+Quit MUST stop the timer, end any active drag, attempt the geometry save in §6, close the window, and exit successfully. An ordinary window-close event follows this same path. Terminal interruption through Ctrl-C MUST request orderly shutdown; integrate SIGINT handling with periodic Python timer execution. Forced process termination carries no save guarantee.
+
+Malformed settings and failed saves follow §6 recovery rules. An encoding invariant failure or an unexpected exception in application-owned startup, timer, or paint processing MUST report a concise diagnostic on standard error and terminate with exit status 1; an invalid or stale clock MUST NOT remain displayed as if healthy. Application-owned Qt callback boundaries must route exceptions to this fatal-error path. Fatal shutdown preserves no new settings.
+
+## 6. Geometry persistence
+
+The settings module owns `~/Library/Application Support/Fibonacci Clock/geometry.json`. Only geometry is persisted; colour history and time are process-local.
+
+The UTF-8 JSON object has this shape:
+
+```json
+{"version": 1, "x": 100, "y": 100, "scale": 50}
+```
+
+Coordinates identify the top-left corner in Qt's global logical coordinate space. Each value MUST be an integer excluding booleans; version MUST equal 1 and scale MUST be positive. Ignore additional keys. Missing required fields, incorrect types, invalid JSON, or another version make the entire record unusable.
+
+With no usable record, centre the default-sized window in the primary screen's available rectangle, applying §4.1 limits. With a usable record, choose the screen with the largest intersection with the saved rectangle, using the primary screen for ties or no intersection. Clamp the scale to that screen's limits, then clamp x and y so the complete window fits its available rectangle. Apply the same reconciliation if the desktop's screen arrangement or available geometry changes during execution.
+
+A missing file is a normal first launch. Other read errors and invalid records MUST issue one concise warning on standard error and use defaults. They are nonfatal.
+
+Save the reconciled geometry on orderly shutdown. Create the parent directory when needed and write through a temporary file in that directory followed by atomic replacement. A write failure MUST warn on standard error, preserve any previously saved file, clean up the temporary file where possible, and allow exit status 0. Multiple independently launched instances are permitted; the last successful save wins.
+
+## 7. Environment and launch contract
+
+The implementation baseline is CPython 3.13.x with `PySide6==6.12.1`. Declare `requires-python = ">=3.13,<3.14"` and the pinned runtime dependency in `pyproject.toml`. Use standard setuptools packaging with a `src` layout. PySide6's published macOS wheel targets macOS 14 or later; see Appendix B. Dependency upgrades require rerunning §8 acceptance checks.
+
+The implementation MUST provide these repository-root commands:
+
+```sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/python -m fibonacci_clock
+.venv/bin/python -m unittest discover -s tests
+```
+
+The named interpreter is a prerequisite. The default `python3` observed while drafting was 3.9.6, which does not satisfy this baseline. Installation instructions MUST call out the prerequisite rather than silently use the system interpreter. Add `.venv/`, Python bytecode, build output, and packaging metadata to `.gitignore` when implementing the application.
+
+`python -m fibonacci_clock` accepts no application configuration arguments. `--help` prints usage and exits 0 without opening a window. Unknown arguments print an error and usage on standard error and exit 2. Successful help, ordinary quit, and Ctrl-C exit 0; runtime fatal errors use §5.2. Missing dependencies are installation errors, resolved through the setup command above.
+
+Testing uses the Python standard library's `unittest`; Qt interaction tests can use `PySide6.QtTest`. Runtime execution requires a graphical macOS login session. Pure encoding tests run independently of a display server. Packaging and tests belong to the later implementation task, not the specification-writing change.
+
+## 8. Acceptance and validation
+
+### 8.1 Encoding evidence
+
+An independent enumeration performed while drafting this specification found 28,016 valid assignments across all 720 target times, with between 6 and 80 patterns per time. These counts are reproducible acceptance fixtures, not a substitute for testing the implementation.
+
+The implementation's automated tests MUST:
+
+- Independently enumerate all 46,656 assignments and compare candidate sets for all 720 times, verifying validity, coverage, uniqueness, ordering, and the aggregate counts above.
+- Verify the §3.4 example decodes to `(11, 24)`, including the separate positions of the two unit tiles.
+- For every target time, compare selection with an independent minimum-change oracle using all candidates for the preceding minute as previous patterns (wrapping 12:59 to 1:00). Also use each of the six monochrome assignments as a previous pattern, exercising well-formed inputs outside valid clock ranges. Candidate generation remains cached.
+- Verify startup selection, lexicographic ties, zero-cost retention, and equal change cost for unit and eight-valued tiles.
+- Check invalid model inputs and demonstrate that decoding out-of-range totals returns raw values without normalization.
+
+### 8.2 Controller and settings tests
+
+Controller tests MUST inject a controllable time provider and drive sample callbacks without real sleeping. Cover launch mid-minute, repeated samples, 11:59 to 12:00, 12:59 to 1:00, midnight, noon, backward changes, skipped minutes, timezone changes, and a resumed clock. Verify that only changed display times invoke selection, that selection receives the previous displayed pattern, and that each publication replaces all six colours together.
+
+Settings tests MUST use temporary directories and synthetic screen rectangles. Cover absent and corrupt files, invalid types and versions, negative screen coordinates, removed displays, oversized windows, available-screen geometry smaller than the nominal minimum, read/write failures, atomic replacement, and nonfatal shutdown after a save failure.
+
+Launch tests MUST cover help, unknown arguments, normal quit, Ctrl-C, and injected fatal callback errors with their required exit statuses.
+
+### 8.3 macOS acceptance
+
+Before marking the implementation complete, record the macOS version, Python version, PySide6 version, architecture, and tested display scales. Manually verify:
+
+- The default display and reference pattern have the specified arrangement, colours, and no permanent controls.
+- Every edge and corner resizes while preserving proportions; primary dragging moves; resize cursors, context-menu Quit, Command-Q, and OS quit work.
+- One hundred consecutive observed minute boundaries meet the §5.1 tolerance on an awake, idle system; colours remain stable between boundaries.
+- Sleep/resume and system time or timezone changes recover through the sample loop without replaying skipped minutes.
+- Retina rendering and movement between available display scales leave no cracks or stale pixels. Record a coverage limitation if a second display scale is unavailable.
+- Size and position survive relaunch, and disconnecting a monitor leaves the clock reachable.
+
+Offscreen Qt tests can supplement painting and event checks, but macOS window interaction and timing acceptance require an actual GUI session. No GUI compatibility claim is established by this document alone.
+
+## Appendix A: Implementation mapping
+
+| Location | Responsibility |
+| --- | --- |
+| `src/fibonacci_clock/encoding.py` | §3 types, arithmetic, candidate index, selection |
+| `src/fibonacci_clock/window.py` | §4 painting, hit testing, movement, resizing, quit requests |
+| `src/fibonacci_clock/controller.py` | §5 time provider, timer, pattern publication, shutdown coordination |
+| `src/fibonacci_clock/settings.py` | §6 record loading, geometry reconciliation, atomic saving |
+| `src/fibonacci_clock/__main__.py` | §7 argument parsing and application assembly |
+| `src/fibonacci_clock/__init__.py` | Package marker; no GUI startup or time sampling on import |
+| `tests/` | Independent model oracle, controller/settings/launch tests, Qt tests |
+| `pyproject.toml`, `README.md`, `.gitignore` | Packaging, operational instructions, generated-file exclusions |
+
+## Appendix B: References and decision record
+
+- The project discussion and supplied physical-clock photograph establish the arithmetic and layout; the self-contained tables in §§3–4 are the implementation source of truth.
+- [PySide6 6.12.1 package metadata](https://pypi.org/project/PySide6/6.12.1/) supplies the chosen release and macOS wheel baseline, checked 2026-12-04.
+- [Qt QWindow documentation](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QWindow.html) describes system movement/resizing operations and their platform-dependent support. Explicit resizing in §4 enforces the application's aspect ratio.
+- [Qt window flags](https://doc.qt.io/qtforpython-6/PySide6/QtCore/Qt.html) defines the frameless-window facility used by the presentation layer.
+
+The user selected macOS first, a borderless window, minimum colour changes, local hours 1–12, flat tiles, ordinary stacking with remembered geometry, terminal/venv launch, and unrestricted valid assignments. The palette, dependency versions, scale limits, tie order, polling tolerance, and settings schema are concrete defaults adopted by this draft. There are no unresolved design decisions; native GUI validation remains implementation work.
