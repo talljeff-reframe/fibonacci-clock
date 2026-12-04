@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fibonacci-clock"
+version = "0.1.0"
+description = "A minimal Fibonacci clock for the macOS desktop."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "PySide6==6.12.1",
+]
+
+[project.scripts]
+fibonacci-clock = "fibonacci_clock.__main__:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
