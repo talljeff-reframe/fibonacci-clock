@@ -1,4 +1,4 @@
-"""Geometry records and atomic local storage, independent of Qt."""
+"""Application settings and atomic local storage, independent of Qt."""
 
 from dataclasses import asdict, dataclass
 from enum import Enum
@@ -8,6 +8,8 @@ import sys
 import tempfile
 import os
 
+from . import modes
+
 
 @dataclass(frozen=True)
 class Geometry:
@@ -15,6 +17,12 @@ class Geometry:
     y: int  # Global logical top coordinate.
     width: int  # Window width in logical pixels.
     height: int  # Window height in logical pixels.
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    geometry: Geometry  # Window position and independent dimensions.
+    mode: str = modes.DEFAULT_MODE  # Stable identifier of the selected clock mode.
 
 
 class LoadStatus(Enum):
@@ -26,7 +34,7 @@ class LoadStatus(Enum):
 @dataclass(frozen=True)
 class LoadResult:
     status: LoadStatus  # Whether startup needs to create or repair storage.
-    geometry: Geometry | None  # Validated record, before screen reconciliation.
+    settings: AppSettings | None  # Validated preferences before screen reconciliation.
 
 
 def default_path() -> Path:
@@ -45,15 +53,18 @@ def load(path: Path) -> LoadResult:
             raise ValueError('Expected integer fields')
         if fields[0] != 2 or fields[3] <= 0 or fields[4] <= 0:
             raise ValueError('Unsupported version or invalid dimensions')
-        return LoadResult(LoadStatus.VALID, Geometry(*fields[1:]))
+        mode = data.get('mode', modes.DEFAULT_MODE)
+        if not isinstance(mode, str) or mode not in modes.MODES:
+            raise ValueError('Unknown or invalid clock mode')
+        return LoadResult(LoadStatus.VALID, AppSettings(Geometry(*fields[1:]), mode))
     except FileNotFoundError:
         return LoadResult(LoadStatus.MISSING, None)
     except (OSError, ValueError) as error:
-        print(f'Cannot load geometry: {error}', file=sys.stderr)
+        print(f'Cannot load settings: {error}', file=sys.stderr)
         return LoadResult(LoadStatus.UNUSABLE, None)
 
 
-def save(path: Path, geometry: Geometry) -> bool:
+def save(path: Path, settings: AppSettings) -> bool:
     """Atomically replace a record, preserving the old file on failure."""
     temporary = None
     try:
@@ -61,12 +72,12 @@ def save(path: Path, geometry: Geometry) -> bool:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
                                          dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({'version': 2, **asdict(geometry)}, stream)
+            json.dump({'version': 2, **asdict(settings.geometry), 'mode': settings.mode}, stream)
             stream.write('\n')
         os.replace(temporary, path)
         return True
     except OSError as error:
-        print(f'Cannot save geometry: {error}', file=sys.stderr)
+        print(f'Cannot save settings: {error}', file=sys.stderr)
         return False
     finally:
         if temporary is not None:

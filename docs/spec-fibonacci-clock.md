@@ -6,7 +6,7 @@ Target: v1, macOS desktop application
 
 ## Abstract
 
-Fibonacci Clock displays local time through six coloured rectangular tiles with encoding weights of 1, 1, 2, 3, 5, and 8. Colours encode hours and individual minutes. The application presents a borderless, resizable window whose tiles fill its canvas in fixed proportions. At each minute transition it selects a representation using the readability preferences in §3.3, then minimizes tile-colour changes among equally readable patterns.
+Fibonacci Clock displays local time through six coloured rectangular tiles with encoding weights of 1, 1, 2, 3, 5, and 8. Colours encode hours and individual minutes. The application presents a borderless, resizable window whose tiles fill its canvas in fixed proportions. Clock modes choose valid representations: Easy Reading prioritizes readability and minimal changes, while Random samples freely from all valid patterns. The selected mode is remembered between launches.
 
 This document defines the application, its module contracts, and its acceptance criteria for implementers and reviewers. The repository implements the clock model, GUI, controller, persistence, shared command-line launcher, and automated tests. Native acceptance evidence and remaining coverage limitations are recorded in §8.3.
 
@@ -17,7 +17,7 @@ This document defines the application, its module contracts, and its acceptance 
 3. [Clock model and encoding](#3-clock-model-and-encoding)
 4. [Presentation and window interaction](#4-presentation-and-window-interaction)
 5. [Timekeeping and lifecycle](#5-timekeeping-and-lifecycle)
-6. [Geometry persistence](#6-geometry-persistence)
+6. [Settings persistence](#6-settings-persistence)
 7. [Environment and launch contract](#7-environment-and-launch-contract)
 8. [Acceptance and validation](#8-acceptance-and-validation)
 
@@ -38,9 +38,10 @@ The application uses one Qt GUI thread. Its bounded encoding computation, timer 
 
 | Owner / section | Reader question | Requirements owned here | References |
 | --- | --- | --- | --- |
-| Encoding / §3 | Which patterns represent a time, and which one wins? | Tile identities, arithmetic, model interfaces, candidate generation, selection | Layout in §4 |
-| Presentation / §4 | What appears and how is the window manipulated? | Coordinates, palette, painting, dimensions, input, screen-aware geometry reconciliation | Pattern from §3; geometry record from §6 |
-| Controller / §5 | When does the displayed time change? | Time source, startup, sampling, transitions, shutdown, fatal errors, restoration coordination | Selection in §3; geometry policy in §4; storage in §6 |
+| Encoding / §3 | Which patterns represent a time, and which one wins? | Tile identities, arithmetic, model interfaces, candidate generation, Easy Reading selection | Layout in §4 |
+| Modes / §3.5 | Which policy selects the pattern? | Ordered registry, stable identifiers, selector contract, Random selection | Encoding in §§3.1–3.3 |
+| Presentation / §4 | What appears and how is the window manipulated? | Coordinates, palette, painting, dimensions, input, exclusive mode menu, screen-aware geometry reconciliation | Pattern from §3; geometry record from §6 |
+| Controller / §5 | When does the displayed time change? | Time source, startup, sampling, transitions, shutdown, fatal errors, mode changes, restoration coordination | Selection in §3; geometry policy in §4; storage in §6 |
 | Settings / §6 | What survives a launch? | Storage schema, record validation, file creation/replacement, write failures | Geometry supplied by §4 through the controller |
 | Launcher / §7 | How is the application installed and run? | Interpreter/dependencies, command and exit contract | Lifecycle in §5 |
 | Validation / §8 | What evidence establishes conformance? | Test scenarios and acceptance evidence | Authoritative behaviour in §§3–7 |
@@ -64,7 +65,7 @@ The canonical tile order is `one_left`, `one_right`, `two`, `three`, `five`, `ei
 | Yellow | 4 | 0 | v |
 | Purple | 5 | 0 | −v |
 
-Tie-break order defines the final lexicographic comparison in §3.3. Patterns are compared in canonical tile order; at the first differing tile, the colour with the lower tie-break value comes first. This ordering resolves ties remaining after readability and tile-change preferences have been applied. It has no effect on time arithmetic, readability scores, or the cost of changing a tile.
+Tie-break order defines the final lexicographic comparison for Easy Reading in §3.3. Patterns are compared in canonical tile order; at the first differing tile, the colour with the lower tie-break value comes first. This ordering resolves ties remaining after readability and tile-change preferences have been applied. It has no effect on time arithmetic, readability scores, or the cost of changing a tile.
 
 Let R, G, B, Y, and P be the sums of tile values assigned the corresponding colours. Decoding MUST use `hours = R + B` and `minutes = 5 × (G + B) + Y − P`. White is inactive.
 
@@ -116,11 +117,11 @@ Callers construct `ClockTime` and pass it to candidate generation or selection. 
 
 `candidates` MUST return every valid assignment for its input time exactly once, in lexicographic tie-break order. This enumeration order is separate from selection preference. It returns an immutable tuple. Candidate and selection functions require a `ClockTime` instance, otherwise raising `TypeError`.
 
-### 3.3 Enumeration and selection
+### 3.3 Candidate enumeration and Easy Reading selection
 
 The implementation MUST enumerate the 6⁶ = 46,656 possible assignments once per process, lazily on the first candidate request, and index valid assignments by decoded `ClockTime`. The index is retained for the process lifetime. Every target time MUST have at least one candidate; an empty bucket is an internal invariant failure reported as `RuntimeError`.
 
-Selection evaluates complete valid patterns together, so hour choices cannot prematurely consume tiles needed for minutes. Readability favours five-minute contributions from green and blue, additive corrections from yellow, and subtraction from purple only when necessary. Hours favour red over shared blue contributions, subject to those minute-reading preferences.
+Easy Reading selection, exposed by `select_pattern`, evaluates complete valid patterns together, so hour choices cannot prematurely consume tiles needed for minutes. Readability favours five-minute contributions from green and blue, additive corrections from yellow, and subtraction from purple only when necessary. Hours favour red over shared blue contributions, subject to those minute-reading preferences.
 
 For candidate c, let P(c), Y(c), and B(c) be the sums of values assigned purple, yellow, and blue respectively. These measure arithmetic contributions, not tile counts or areas. For previous pattern p, let D(c, p) be the number of tile indices i for which `c[i] != p[i]`; with no previous pattern, define D as zero for every candidate.
 
@@ -140,7 +141,51 @@ Selection optimizes the requested time relative to the displayed pattern without
 
 The reference photograph assigns `(PURPLE, GREEN, WHITE, BLUE, YELLOW, RED)` in canonical order. The red 8 and blue 3 yield hour 11. The green 1 and blue 3 yield 20 minutes, yellow 5 adds 5, and purple 1 subtracts 1. The displayed time is **11:24**. The white 2 contributes zero.
 
-This demonstrates decoding, not preferred selection. At startup, §3.3 instead selects `(RED, YELLOW, RED, BLUE, RED, YELLOW)` for 11:24: red totals 8, blue totals 3, and yellow totals 9. Its readability score `(P, Y, B) = (0, 9, 3)` wins because purple is avoidable. This example makes the strict subtraction-last preference explicit.
+This demonstrates decoding, not preferred selection. For an Easy Reading startup, §3.3 selects `(RED, YELLOW, RED, BLUE, RED, YELLOW)` for 11:24: red totals 8, blue totals 3, and yellow totals 9. Its readability score `(P, Y, B) = (0, 9, 3)` wins because purple is avoidable. This example makes the strict subtraction-last preference explicit.
+
+### 3.5 Clock modes and selector contract
+
+`modes.py` owns the ordered, read-only `MODES` registry. Keys are stable stored identifiers; each value contains a menu label and selector. `DEFAULT_MODE` is `easy_reading`.
+
+| Identifier | Label | Policy |
+| --- | --- | --- |
+| `easy_reading` | Easy Reading | Apply §3.3 through the encoding module's `select_pattern`. |
+| `random` | Random | Choose uniformly from the complete `candidates(time)` tuple using the supplied random generator's `choice` method. |
+
+Random selection MUST be independent of the previous pattern, readability scores, and change counts. The same pattern can be chosen on repeated requests for the same time. Each valid assignment has equal probability; colours and tile assignments are sampled together as a complete pattern.
+
+The canonical interface of `fibonacci_clock.modes` is:
+
+```python
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from random import Random
+from fibonacci_clock.encoding import ClockTime, Pattern
+
+Selector = Callable[[ClockTime, Pattern | None, Random], Pattern]
+
+
+@dataclass(frozen=True)
+class ClockMode:
+    label: str  # User-facing menu label.
+    selector: Selector  # Complete valid-pattern selection policy.
+
+
+DEFAULT_MODE: str
+MODES: Mapping[str, ClockMode]
+
+
+def select(
+    mode: str,
+    time: ClockTime,
+    previous: Pattern | None,
+    rng: Random,
+) -> Pattern: ...
+```
+
+The controller calls `select` with a registered identifier, a valid target time, the displayed pattern or `None` at startup, and one process-local `random.Random` instance. Selectors MUST return a well-formed pattern decoding to the target time. The dispatcher validates the returned pattern using `decode`, raising `RuntimeError` for a different decoded time and propagating malformed-pattern errors. Unknown identifiers raise `KeyError`. These internal contract violations follow §5's fatal-error path; persisted identifiers are validated separately by §6.
+
+The controller accepts an injected random generator for tests. Easy Reading ignores that dependency. The registry supplies the window's ordered identifier/label pairs and the settings loader's accepted identifiers. Adding a mode consists of implementing a selector and adding one registry entry; controller dispatch and menu construction remain generic. Selectors depend on the clock model and receive no Qt objects, settings paths, or window geometry.
 
 ## 4. Presentation and window interaction
 
@@ -169,7 +214,9 @@ For a device-pixel ratio d, calculate physical canvas width and height using `fl
 
 Use a frameless ordinary top-level Qt window. The window MUST have no title bar, toolbar, status bar, or permanent controls. It participates in normal macOS focus and stacking and is not always on top. OS-managed Dock, application-menu, and window-shadow behaviour is allowed. Set the application name and window title metadata to `Fibonacci Clock` for OS identification.
 
-The outer eight logical pixels are invisible resize hit regions. Corners take precedence over edges. Hover MUST show the corresponding resize cursor. A primary-button drag elsewhere in the content moves the window; a secondary click opens a context menu containing only `Quit`. Command-Q and the OS quit action invoke the same shutdown path. Escape dismisses the context menu rather than quitting.
+The outer eight logical pixels are invisible resize hit regions. Corners take precedence over edges. Hover MUST show the corresponding resize cursor. A primary-button drag elsewhere in the content moves the window; a secondary click opens a context menu with a `Clock Mode` submenu, a separator, and `Quit`. Command-Q and the OS quit action invoke the same shutdown path. Escape dismisses the context menu rather than quitting.
+
+The mode submenu MUST list registry labels in registry order, using checkable `QAction` objects in an exclusive `QActionGroup`. Exactly one action is checked, matching the controller's active identifier. Native Qt styling supplies the selection indicator. The window emits a mode-selection request and synchronizes the checked action when the controller publishes the selected mode. §5 owns the resulting selection and save behaviour. Opening or dismissing the menu leaves the pattern unchanged.
 
 For moving, use Qt's `startSystemMove()` when supported, with explicit mouse-delta movement as the fallback. A fallback move MUST retain the initial pointer offset and keep at least a 32 × 32 logical-pixel portion visible on a connected screen.
 
@@ -193,7 +240,7 @@ Apply the same reconciliation to the live geometry when the desktop's screen arr
 
 The source of truth is the OS wall clock converted to local civil time at each sample. The controller MUST convert a local 24-hour hour h using `(h % 12) or 12` and retain the local minute unchanged. Date, seconds, and UTC offset are not encoded in the pattern. Timezone conversion MUST reflect the OS timezone at each sample rather than retain a timezone captured at startup.
 
-The application MUST display the sampled time on launch before showing the clock window. Thereafter, a repeating Qt precise timer samples the wall clock every 250 milliseconds. Only a change in the derived `ClockTime` triggers pattern selection. Polling therefore causes no visible sub-minute changes; exposure and resizing can still repaint unchanged colours.
+The application MUST display the sampled time on launch before showing the clock window. Thereafter, a repeating Qt precise timer samples the wall clock every 250 milliseconds. During timer or activation sampling, only a change in the derived `ClockTime` triggers selection through the active mode. Polling therefore causes no visible sub-minute changes; exposure and resizing can still repaint unchanged colours.
 
 On an awake, responsive system, a minute transition MUST become visible within 500 milliseconds of the boundary. This is an acceptance tolerance, not a hard real-time guarantee under OS suspension or a blocked event loop. Sampling absolute time prevents accumulated interval drift. On activation, perform an immediate sample in addition to periodic sampling.
 
@@ -201,31 +248,33 @@ After sleep, a timer delay, a clock adjustment, or a timezone change, the next s
 
 ### 5.2 Startup, display publication, and shutdown
 
-Startup proceeds in this order: validate launch arguments; create the Qt application; load the geometry record through settings; reconcile the record or defaults through §4.3; build the candidate index; sample local time and select the startup pattern; initialize the window with that pattern and geometry; perform the startup persistence required by §6; show the window; start sampling. Building the index before sampling avoids using a time captured before initialization work.
+Startup proceeds in this order: validate launch arguments; create the Qt application; load application settings; restore the saved mode or Easy Reading default; reconcile the geometry record or defaults through §4.3; build the candidate index; sample local time and select the startup pattern using the active mode with no previous pattern; initialize the window with that pattern, geometry, registry choices, and active-mode indicator; perform the startup persistence required by §6; show the window; start sampling. Building the index before sampling avoids using a time captured before initialization work.
 
-The controller owns the displayed `ClockTime` and `Pattern`. For each change it MUST compute the complete replacement pattern before installing both values together on the GUI thread and requesting a repaint. A paint event reads one complete pattern, preventing a mixture of old and new tile colours.
+The controller owns the active mode identifier, process-local random generator, displayed `ClockTime`, and `Pattern`. For each change it MUST compute the complete replacement pattern before installing both values together on the GUI thread and requesting a repaint. A paint event reads one complete pattern, preventing a mixture of old and new tile colours.
 
-Quit MUST stop the timer, end any active drag, attempt the geometry save in §6, close the window, and exit successfully. An ordinary window-close event follows this same path. Terminal interruption through Ctrl-C MUST request orderly shutdown; integrate SIGINT handling with periodic Python timer execution. Forced process termination carries no save guarantee.
+Selecting a different clock mode MUST immediately sample local time, select a complete pattern through that mode using the displayed pattern as the previous-pattern input, publish the mode/time/pattern together, synchronize the menu indicator, request repainting, and save preferences through §6. Selecting the active mode is a no-op. This explicit user action can change colours within a minute. Repeated samples, repaints, resizing, and menu opening retain the selected pattern when the displayed time and mode are unchanged.
+
+Quit MUST stop the timer, end any active drag, attempt the settings save in §6, close the window, and exit successfully. An ordinary window-close event follows this same path. Terminal interruption through Ctrl-C MUST request orderly shutdown; integrate SIGINT handling with periodic Python timer execution. Forced process termination carries no save guarantee.
 
 Malformed settings and failed saves follow §6 recovery rules. An encoding invariant failure or an unexpected exception in application-owned startup, timer, or paint processing MUST report a concise diagnostic on standard error and terminate with exit status 1; an invalid or stale clock MUST NOT remain displayed as if healthy. Application-owned Qt callback boundaries must route exceptions to this fatal-error path. Fatal shutdown performs no additional settings writes; any completed startup save remains intact.
 
-## 6. Geometry persistence
+## 6. Settings persistence
 
-The settings module owns `~/.fibonacci-clock/geometry.json`, resolving `~` to the user's home directory. Only geometry is persisted; colour history and time are process-local. This is the sole settings location.
+The settings module owns `~/.fibonacci-clock/geometry.json`, resolving `~` to the user's home directory. Window geometry and the selected mode are persisted together. Colour history, sampled time, and random-generator state are process-local. This is the sole settings location.
 
 The UTF-8 JSON object has this shape:
 
 ```json
-{"version": 2, "x": 100, "y": 100, "width": 650, "height": 400}
+{"version": 2, "x": 100, "y": 100, "width": 650, "height": 400, "mode": "easy_reading"}
 ```
 
-Coordinates identify the top-left corner in Qt's global logical coordinate space. The top-level JSON value MUST be an object. Each required value MUST be an integer excluding booleans; version MUST equal 2, and width and height MUST both be positive. Ignore additional keys. Invalid UTF-8, invalid JSON, a non-object value, missing required fields, incorrect types, or another version make the entire record unusable. Offscreen coordinates and oversized positive dimensions are structurally valid and are reconciled by §4.3.
+Coordinates identify the top-left corner in Qt's global logical coordinate space. The top-level JSON value MUST be an object. Each required geometry/version value MUST be an integer excluding booleans; version MUST equal 2, and width and height MUST both be positive. The optional `mode` field defaults to `easy_reading` when absent. When present it MUST be a string identifying a registered mode; invalid types and unknown identifiers make the whole record unusable. Ignore additional keys. Invalid UTF-8, invalid JSON, a non-object value, missing required fields, incorrect types, or another version make the entire record unusable. Offscreen coordinates and oversized positive dimensions are structurally valid and are reconciled by §4.3.
 
-Loading MUST report a valid record, a missing file, or an unusable file to the controller. A missing file is a normal first launch. Read errors and unusable records MUST issue one concise warning on standard error and return no record; the controller then obtains default geometry from §4.3. These conditions are nonfatal.
+The internal `AppSettings` record contains a `Geometry` and mode identifier; `LoadResult` contains the load status and an `AppSettings` record or `None`. Loading MUST report a valid record, a missing file, or an unusable file to the controller. A missing file is a normal first launch. Read errors and unusable records MUST issue one concise warning on standard error and return no record; the controller then obtains default geometry from §4.3 and selects Easy Reading. These conditions are nonfatal.
 
-When the file is missing or unusable, startup MUST automatically create `~/.fibonacci-clock/` if needed and write the reconciled default geometry after successful window initialization. An unusable file is replaced in full, rather than partially merged. A valid existing file is retained at startup. On orderly shutdown, save the live geometry after reconciliation through §4.3.
+When the file is missing or unusable, startup MUST automatically create `~/.fibonacci-clock/` if needed and write the reconciled default geometry and Easy Reading identifier after successful window initialization. An unusable file is replaced in full, rather than partially merged. A valid existing file is retained at startup, including a file with an absent mode field. On each mode change and orderly shutdown, save the active mode and live geometry after reconciliation through §4.3 as one complete record. Every write includes the mode field.
 
-All writes MUST use a temporary file in the settings directory followed by atomic replacement. A directory-creation or write failure MUST warn on standard error, preserve any existing file, clean up the temporary file where possible, and allow normal application operation or successful orderly exit. A failed startup write is retried through the ordinary shutdown save. Multiple independently launched instances are permitted; the last successful save wins.
+All writes MUST use a temporary file in the settings directory followed by atomic replacement. A directory-creation or write failure MUST warn on standard error, preserve any existing file, clean up the temporary file where possible, and allow normal application operation or successful orderly exit. A failed write leaves the active mode and display unchanged. A subsequent mode change or orderly shutdown retries a complete-record save. Multiple independently launched instances are permitted; the last successful save wins.
 
 ## 7. Environment and launch contract
 
@@ -259,14 +308,14 @@ The implementation's automated tests MUST:
 
 - Independently enumerate all 46,656 assignments and compare candidate sets for all 720 times, verifying validity, coverage, uniqueness, ordering, and the aggregate counts above.
 - Verify the §3.4 example decodes to `(11, 24)`, including the separate positions of the two unit tiles.
-- For every target time, compare selection with an independent oracle for the full §3.3 priority tuple using all candidates for the preceding minute as previous patterns (wrapping 12:59 to 1:00). Also use each of the six monochrome assignments as a previous pattern, exercising well-formed inputs outside valid clock ranges. Candidate generation remains cached.
+- For every target time, compare Easy Reading selection with an independent oracle for the full §3.3 priority tuple using all candidates for the preceding minute as previous patterns (wrapping 12:59 to 1:00). Also use each of the six monochrome assignments as a previous pattern, exercising well-formed inputs outside valid clock ranges. Candidate generation remains cached.
 - Verify each priority separately: avoiding purple, minimizing necessary purple, minimizing yellow, preferring red over blue, minimizing changes among equally readable patterns, and applying the final tie-break. Include conflicts where better readability requires more changes.
 - Verify startup selection, retention of an equally readable valid previous pattern, replacement of a less readable valid previous pattern, and equal change cost for unit and eight-valued tiles. Assert the 11:24 startup example in §3.4 and the necessity of purple for exactly 13 of the 720 times; 12:59 is one such time.
 - Check invalid model inputs and demonstrate that decoding out-of-range totals returns raw values without normalization.
 
 ### 8.2 Controller, geometry, and settings tests
 
-Controller tests MUST inject a controllable time provider and drive sample callbacks without real sleeping. Cover launch mid-minute, repeated samples, 11:59 to 12:00, 12:59 to 1:00, midnight, noon, backward changes, skipped minutes, timezone changes, and a resumed clock. Verify that only changed display times invoke selection, that selection receives the previous displayed pattern, and that each publication replaces all six colours together.
+Controller tests MUST inject a controllable time provider and drive sample callbacks without real sleeping. Cover launch mid-minute, repeated samples, 11:59 to 12:00, 12:59 to 1:00, midnight, noon, backward changes, skipped minutes, timezone changes, and a resumed clock. Verify that sampling invokes selection only for changed display times, that selection receives the previous displayed pattern, and that each publication replaces all six colours together.
 
 Geometry tests MUST exercise the pure §4 functions with synthetic screen snapshots. Cover all resize edges and corners, anchored geometry, rounding and clamping, negative screen coordinates, removed displays, oversized windows, and available-screen geometry smaller than the nominal minimum. Verify that horizontal edge drags preserve height, vertical edge drags preserve width, and corner drags independently apply both deltas. From 650 × 400, bottom-right drags `(65, −39)` and `(65, −41)` produce 715 × 361 and 715 × 359 respectively. Verify arbitrary-aspect-ratio geometry round trips through shutdown and restoration.
 
@@ -278,27 +327,32 @@ A GUI timing test MUST inject a time provider positioned just before a minute tr
 
 Launch tests MUST cover help, unknown arguments, normal quit, Ctrl-C, and injected fatal callback errors with their required exit statuses.
 
+Mode tests MUST cover all 720 times with controlled randomness, asserting that Random passes the complete canonical candidate tuple to `choice` and returns its chosen member. Test repeated selection without forced changes and preserve exhaustive Easy Reading regression coverage. Avoid statistical pass/fail assertions.
+
+Controller/menu tests MUST cover immediate switching at a minute boundary, same-mode no-ops, switching back to Easy Reading with the displayed previous pattern, exactly one checked action, restored mode indication, and no rerandomization on repaints, resize, activation, or menu opening. Test a registry-only additional selector to establish generic dispatch, persistence validation, and menu generation. Settings tests MUST cover both modes, absent-mode defaults preserving geometry, invalid modes triggering whole-record recovery, immediate complete-record saves, and retry after save failure.
+
 ### 8.3 macOS acceptance
 
 Before marking the implementation complete, record the macOS version, Python version, PySide6 version, architecture, and tested display scales. Manually verify:
 
 - The default display and reference pattern have the specified arrangement, colours, and no permanent controls.
-- Every edge and corner resizes its corresponding dimensions independently; primary dragging moves; resize cursors, context-menu Quit, Command-Q, and OS quit work.
+- Every edge and corner resizes its corresponding dimensions independently; primary dragging moves; resize cursors, Clock Mode submenu selection, context-menu Quit, Command-Q, and OS quit work.
 - Run the short instrumented GUI timing cases in the native session and confirm that unchanged sampled minutes keep their colours. Use test-injected time to exercise transitions without waiting for natural minute boundaries.
 - Sleep/resume and system time or timezone changes recover through the sample loop without replaying skipped minutes.
 - Retina rendering and movement between available display scales leave no cracks or stale pixels. Record a coverage limitation if a second display scale is unavailable.
 - Size and position survive relaunch, and disconnecting a monitor leaves the clock reachable.
 
-Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, proportional tile rendering, independent corner resizing, arbitrary-aspect-ratio restoration, controller transitions, and persistence coordination. Whole-canvas automated rendering checks cover default, wide, tall, square, and odd-sized canvases at device-pixel ratios 1, 1.5, and 2. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
+Offscreen Qt tests supplement native macOS validation. On the development Apple Silicon Mac (macOS 26.7.3, Python 3.13.13, PySide6 6.12.1), native Qt tests pass for timer-to-paint delivery, proportional tile rendering, independent corner resizing, arbitrary-aspect-ratio restoration, controller transitions, mode-submenu mouse selection, immediate mode updates, and persistence coordination. Whole-canvas automated rendering checks cover default, wide, tall, square, and odd-sized canvases at device-pixel ratios 1, 1.5, and 2. Full manual coverage of OS-native movement, application-menu quit, physical sleep/resume, monitor disconnection, and movement between display scales remains outstanding. Automated clock-jump and synthetic-screen tests cover the corresponding model behaviour; they do not establish those hardware interactions.
 
 ## Appendix A: Implementation mapping
 
 | Location | Responsibility |
 | --- | --- |
 | `src/fibonacci_clock/encoding.py` | §3 types, arithmetic, candidate index, selection |
-| `src/fibonacci_clock/window.py` | §4 painting, interaction, Qt screen integration, pure geometry policy and reconciliation |
-| `src/fibonacci_clock/controller.py` | §5 time provider, timer, pattern publication, restoration and shutdown coordination |
-| `src/fibonacci_clock/settings.py` | §6 record validation, loading, directory creation, atomic saving |
+| `src/fibonacci_clock/modes.py` | §3.5 ordered mode registry, selector policies, generic dispatch |
+| `src/fibonacci_clock/window.py` | §4 painting, exclusive mode menu, interaction, Qt screen integration, pure geometry policy and reconciliation |
+| `src/fibonacci_clock/controller.py` | §5 time provider, timer, pattern publication, mode switching, restoration and shutdown coordination |
+| `src/fibonacci_clock/settings.py` | §6 application-settings validation, loading, directory creation, atomic saving |
 | `src/fibonacci_clock/__main__.py` | §7 argument parsing and application assembly |
 | `src/fibonacci_clock/__init__.py` | Package marker; no GUI startup or time sampling on import |
 | `tests/` | Independent model oracle, controller/settings/launch tests, Qt tests |
@@ -311,4 +365,4 @@ Offscreen Qt tests supplement native macOS validation. On the development Apple 
 - [Qt QWindow documentation](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QWindow.html) describes system movement/resizing operations and their platform-dependent support. Explicit resizing in §4 enforces the application's aspect ratio.
 - [Qt window flags](https://doc.qt.io/qtforpython-6/PySide6/QtCore/Qt.html) defines the frameless-window facility used by the presentation layer.
 
-The application profile targets macOS with a borderless, freely resizable window, proportional tiles, local hours 1–12, and ordinary stacking with remembered geometry. Section 3 owns readability priorities and valid assignments; §4 owns presentation and dimension limits; §5 owns update timing; §6 owns settings; and §7 owns the runtime baseline. Section 8 records validation requirements and coverage limitations.
+The application profile targets macOS with a borderless, freely resizable window, proportional tiles, local hours 1–12, and ordinary stacking with remembered geometry. Section 3 owns valid assignments, mode policies, and the mode registry; §4 owns presentation and dimension limits; §5 owns update timing; §6 owns settings; and §7 owns the runtime baseline. Section 8 records validation requirements and coverage limitations.

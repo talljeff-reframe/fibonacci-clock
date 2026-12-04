@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import floor
 from PySide6.QtCore import Qt, Signal, QRectF
-from PySide6.QtGui import QColor, QPainter, QAction, QKeySequence
+from PySide6.QtGui import QColor, QPainter, QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 from .settings import Geometry
 
@@ -29,10 +29,13 @@ class Screen:
 
 class ClockWindow(QWidget):
     quit_requested = Signal()
+    mode_requested = Signal(str)
     painted = Signal(object)
 
     def __init__(self, pattern,  # Initial complete colour assignment.
-                 geometry: Geometry):  # Reconciled startup position and dimensions.
+                 geometry: Geometry,  # Reconciled startup position and dimensions.
+                 mode_choices,  # Ordered pairs of mode identifiers and labels.
+                 active_mode: str):  # Controller-selected mode identifier.
         """Create an undecorated clock with invisible interaction regions."""
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.pattern = pattern  # Complete pattern consumed by each paint event.
@@ -46,6 +49,25 @@ class ClockWindow(QWidget):
         action.setMenuRole(QAction.MenuRole.QuitRole)
         action.triggered.connect(self.quit_requested.emit)
         self.addAction(action)
+        self.context_menu = QMenu(self)  # Persistent menu reflecting active preferences.
+        mode_menu = self.context_menu.addMenu('Clock Mode')
+        self.mode_group = QActionGroup(self)  # Exactly one checked clock-mode action.
+        self.mode_group.setExclusive(True)
+        self.mode_actions = {}  # Identifier-to-action mapping for controller synchronization.
+        for identifier, label in mode_choices:
+            choice = mode_menu.addAction(label)
+            choice.setCheckable(True)
+            choice.setData(identifier)
+            self.mode_group.addAction(choice)
+            self.mode_actions[identifier] = choice
+        self.mode_group.triggered.connect(lambda choice: self.mode_requested.emit(choice.data()))
+        self.set_mode(active_mode)
+        self.context_menu.addSeparator()
+        self.context_menu.addAction(action)
+
+    def set_mode(self, mode):
+        """Synchronize the exclusive indicator with controller-owned state."""
+        self.mode_actions[mode].setChecked(True)
 
     def apply_geometry(self, geometry):
         """Apply independent logical position and dimensions."""
@@ -122,10 +144,8 @@ class ClockWindow(QWidget):
         return super().event(event)
 
     def contextMenuEvent(self, event):
-        """Offer a transient quit control."""
-        menu = QMenu(self)
-        menu.addAction('Quit', self.quit_requested.emit)
-        menu.exec(event.globalPos())
+        """Offer clock-mode choices and Quit using native menu actions."""
+        self.context_menu.exec(event.globalPos())
 
     def closeEvent(self, event):
         """Delegate ordinary close requests to the controller."""

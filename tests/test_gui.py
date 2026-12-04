@@ -82,7 +82,7 @@ class ControllerTests(unittest.TestCase):
         self.assertIs(self.controller.pattern,before)
         self.controller.shutdown()
         self.assertTrue(self.controller.stopping)
-        self.assertIsNotNone(load(self.path).geometry)
+        self.assertIsNotNone(load(self.path).settings.geometry)
 
     def test_valid_startup_preserved_and_invalid_repaired(self):
         """Only missing or unusable records are replaced at startup."""
@@ -100,7 +100,7 @@ class ControllerTests(unittest.TestCase):
             else:
                 import json
                 self.assertEqual(json.loads(self.path.read_text())['version'], 2)
-                self.assertEqual(load(self.path).geometry, other.window.record())
+                self.assertEqual(load(self.path).settings.geometry, other.window.record())
             other.window.finish_close()
             APP.removeEventFilter(other)
             other.deleteLater()

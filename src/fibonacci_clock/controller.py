@@ -2,16 +2,18 @@
 
 from pathlib import Path
 import sys
+from random import Random
 from PySide6.QtCore import QObject, QTimer, Qt, QEvent, QDateTime
-from .encoding import ClockTime, candidates, select_pattern
-from . import settings
+from .encoding import ClockTime, candidates
+from . import modes, settings
 from .window import ClockWindow, reconcile, screen_snapshots
 
 
 class ClockController(QObject):
     def __init__(self, app,  # Existing GUI application and event loop.
                  time_provider=None,  # Injectable local civil-time source.
-                 settings_path: Path | None = None):  # Isolated storage for tests.
+                 settings_path: Path | None = None,  # Isolated storage for tests.
+                 rng: Random | None = None):  # Injectable process-local random source.
         """Assemble model, window, and persistence before publication."""
         super().__init__()
         self.app = app  # Application whose exit status this controller owns.
@@ -24,15 +26,20 @@ class ClockController(QObject):
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.sample)
         self._screens = set()  # Screens already connected to geometry notifications.
+        self.rng = rng if rng is not None else Random()  # Shared randomness for selectors.
         result = settings.load(self.path)
-        geometry = reconcile(result.geometry, screen_snapshots())
+        self.mode = result.settings.mode if result.settings else modes.DEFAULT_MODE  # Active mode identifier.
+        geometry = reconcile(result.settings.geometry if result.settings else None, screen_snapshots())
         candidates(ClockTime(12, 0))
         self.display_time = self.time_provider()  # Time represented by the published pattern.
-        self.pattern = select_pattern(self.display_time)  # Complete immutable display state.
-        self.window = ClockWindow(self.pattern, geometry)
+        self.pattern = modes.select(self.mode, self.display_time, None, self.rng)  # Complete immutable display state.
+        self.window = ClockWindow(self.pattern, geometry,
+                                  tuple((key, value.label) for key, value in modes.MODES.items()),
+                                  self.mode)
         self.window.quit_requested.connect(self.shutdown)
+        self.window.mode_requested.connect(self.change_mode)
         if result.status != settings.LoadStatus.VALID:
-            settings.save(self.path, geometry)
+            settings.save(self.path, settings.AppSettings(geometry, self.mode))
         app.installEventFilter(self)
         app.applicationStateChanged.connect(self._activation)
         app.screenAdded.connect(self._screen_change)
@@ -50,9 +57,25 @@ class ClockController(QObject):
             return
         current = self.time_provider()
         if current != self.display_time:
-            pattern = select_pattern(current, self.pattern)
+            pattern = modes.select(self.mode, current, self.pattern, self.rng)
             self.display_time, self.pattern = current, pattern
             self.window.set_pattern(pattern)
+
+    def change_mode(self, mode):
+        """Apply a distinct mode immediately and persist its current preferences."""
+        if self.stopping or mode == self.mode:
+            return
+        current = self.time_provider()
+        pattern = modes.select(mode, current, self.pattern, self.rng)
+        self.mode, self.display_time, self.pattern = mode, current, pattern
+        self.window.set_mode(mode)
+        self.window.set_pattern(pattern)
+        self._save_settings()
+
+    def _save_settings(self):
+        """Persist a complete record using the live reconciled window geometry."""
+        geometry = reconcile(self.window.record(), screen_snapshots())
+        settings.save(self.path, settings.AppSettings(geometry, self.mode))
 
     def shutdown(self):
         """Save reconciled live geometry once, then exit successfully."""
@@ -61,7 +84,7 @@ class ClockController(QObject):
         self.stopping = True
         self.timer.stop()
         self.window.end_drag()
-        settings.save(self.path, reconcile(self.window.record(), screen_snapshots()))
+        self._save_settings()
         self.window.finish_close()
         self.app.exit(0)
 

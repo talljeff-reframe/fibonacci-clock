@@ -37,6 +37,10 @@ Activate the environment with `source .venv/bin/activate` in each new shell. Dep
 
 Use `python3.13` to create the environment; the system's default `python3` may be a different version. For scripts without shell activation, use `.venv/bin/python` and `.venv/bin/fibonacci-clock` explicitly. `python -m fibonacci_clock` is an equivalent launch command.
 
+## Using the clock
+
+Right-click the clock and open **Clock Mode** to select **Easy Reading** or **Random**. The checked item shows the active mode. Use **Quit** in the same menu or press Command-Q to exit.
+
 ## Environment verification
 
 Check the interpreter and Qt binding:

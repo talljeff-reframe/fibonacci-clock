@@ -22,7 +22,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_close(self):
         """Ordinary window closure reaches the controller's quit path."""
-        self.run_scenario('QApplication.topLevelWidgets()[0].close()',0)
+        self.run_scenario('next(w for w in QApplication.topLevelWidgets() if isinstance(w, ClockWindow)).close()',0)
 
     def test_fatal_callback(self):
         """An exception in a Qt callback exits nonzero rather than going stale."""
@@ -38,6 +38,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from fibonacci_clock import settings
 from fibonacci_clock.__main__ import main
+from fibonacci_clock.window import ClockWindow
 with TemporaryDirectory() as directory:
     path=Path(directory)/'.fibonacci-clock'/'geometry.json'
     settings.default_path=lambda:path
